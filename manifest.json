@@ -9,7 +9,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "ai-chat-sidebar@example.com",
+      "id": "hds-support@proton.me",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": ["personalCommunications", "authenticationInfo"]
