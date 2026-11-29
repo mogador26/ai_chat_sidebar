@@ -1,0 +1,250 @@
+# Manuel d'installation — AI Chat Sidebar (extension Firefox)
+
+Version du document : 1.4.0 — novembre 2026
+
+AI Chat Sidebar ajoute à Firefox un chat avec des modèles d'IA (API compatibles OpenAI, Anthropic, Ollama, Albert…), des outils MCP, une base documentaire (RAG), la recherche web et un indicateur énergie / CO₂.
+
+---
+
+## Sommaire
+
+1. [Prérequis](#1-prérequis)
+2. [Choisir le bon fichier](#2-choisir-le-bon-fichier)
+3. [Installer sur ordinateur](#3-installer-sur-ordinateur)
+4. [Installer sur Android](#4-installer-sur-android)
+5. [Premier démarrage : configurer un fournisseur d'IA](#5-premier-démarrage--configurer-un-fournisseur-dia)
+6. [Fonctions optionnelles](#6-fonctions-optionnelles)
+7. [Mettre à jour](#7-mettre-à-jour)
+8. [Désinstaller](#8-désinstaller)
+9. [Dépannage](#9-dépannage)
+10. [Données et sécurité](#10-données-et-sécurité)
+
+---
+
+## 1. Prérequis
+
+| Élément | Exigence |
+|---|---|
+| Firefox pour ordinateur | version **140** ou plus récente (Windows, macOS, Linux) |
+| Firefox pour Android | version **142** ou plus récente (fonctionnement non testé) |
+| Firefox pour iPhone / iPad | **non pris en charge** (Firefox iOS n'accepte pas les extensions) |
+| Compte chez un fournisseur d'IA | une URL d'API et, le plus souvent, un token (clé API) |
+
+Pour vérifier votre version : menu ☰ → **Aide** → **À propos de Firefox**.
+
+---
+
+## 2. Choisir le bon fichier
+
+| Fichier | Contenu | Usage |
+|---|---|---|
+| `ai_chat_sidebar-1.4.0-signed.xpi` | extension **signée par Mozilla** | installation permanente dans tout Firefox |
+| `ai_chat_sidebar-1.4.0.xpi` | extension **non signée** | test temporaire, ou Firefox Developer Edition / Nightly / ESR |
+| `ai_chat_sidebar-1.4.0.zip` | identique au `.xpi` non signé | même usage (Firefox accepte aussi le `.zip`) |
+| `ai_chat_sidebar-source.zip` | code source complet | développement, CI, signature |
+
+> **Firefox « standard » refuse les extensions non signées.** Pour une installation permanente, utilisez la version signée (voir [Faire signer l'extension](#faire-signer-lextension)).
+
+---
+
+## 3. Installer sur ordinateur
+
+### Option A — Version signée (recommandée, permanente)
+
+1. Ouvrez Firefox.
+2. Glissez-déposez le fichier `…-signed.xpi` dans une fenêtre Firefox.
+   *Ou* : menu ☰ → **Extensions et thèmes** (`about:addons`) → roue dentée ⚙ → **Installer un module depuis un fichier…** → choisissez le `.xpi`.
+3. Cliquez sur **Ajouter** dans la fenêtre de confirmation.
+4. La page de paramètres de l'extension s'ouvre automatiquement : passez à l'[étape 5](#5-premier-démarrage--configurer-un-fournisseur-dia).
+
+Conseil : épinglez le bouton **AI Chat** dans la barre d'outils (icône puzzle 🧩 → roue dentée à côté d'AI Chat → **Épingler à la barre d'outils**).
+
+### Option B — Test temporaire (non signée, tout Firefox)
+
+L'extension reste installée jusqu'à la fermeture de Firefox.
+
+1. Tapez `about:debugging#/runtime/this-firefox` dans la barre d'adresse.
+2. Cliquez sur **Charger un module complémentaire temporaire…**.
+3. Sélectionnez le fichier `.xpi` ou `.zip` (ou le fichier `manifest.json` d'un dossier décompressé).
+
+### Option C — Installation permanente sans signature
+
+Uniquement avec **Firefox Developer Edition**, **Nightly** ou **ESR** (impossible avec la version standard) :
+
+1. Tapez `about:config`, acceptez l'avertissement.
+2. Recherchez `xpinstall.signatures.required` et passez la valeur à **false**.
+3. Installez le `.xpi` comme à l'option A.
+
+> Cette option désactive une protection de Firefox pour **toutes** les extensions : à réserver à un poste de développement.
+
+### Faire signer l'extension
+
+1. Dans `manifest.json`, remplacez l'identifiant d'exemple `ai-chat-sidebar@example.com` (clé `browser_specific_settings.gecko.id`) par un identifiant à vous, par exemple `ai-chat-sidebar@votre-domaine.fr`. Il ne devra plus changer.
+2. Créez vos clés d'API sur <https://addons.mozilla.org/developers/addon/api/key/> (compte Mozilla requis).
+3. Depuis le code source :
+   ```bash
+   npm ci
+   export WEB_EXT_API_KEY="user:12345:67"     # « émetteur JWT »
+   export WEB_EXT_API_SECRET="votre-secret"   # « secret JWT »
+   npm run sign
+   ```
+   Le fichier signé est créé dans `web-ext-artifacts/`.
+   *Autres possibilités* : la CI (secrets `AMO_API_KEY` / `AMO_API_SECRET`, puis un tag `vX.Y.Z`) ou Docker (`docker build --target signed …`, voir le README).
+4. Chaque signature exige un **numéro de version nouveau** (`version` dans `manifest.json`).
+
+---
+
+## 4. Installer sur Android
+
+1. Copiez le fichier **signé** `…-signed.xpi` sur le téléphone.
+2. Dans Firefox : **Paramètres** → **À propos de Firefox** → touchez **5 fois** le logo Firefox (menu de débogage).
+3. Revenez dans **Paramètres** → **Installer l'extension depuis un fichier** → choisissez le `.xpi` → **Ajouter**.
+
+Particularités sur mobile :
+- pas de barre latérale : le bouton AI Chat ouvre le chat **dans un onglet** ;
+- le raccourci clavier n'existe pas ;
+- l'affichage sur petit écran n'a pas été testé.
+
+Pour tester sans signature : Firefox **Nightly** pour Android (même menu), ou `web-ext run -t firefox-android` depuis un ordinateur relié en USB (débogage USB activé).
+
+---
+
+## 5. Premier démarrage : configurer un fournisseur d'IA
+
+La page **Paramètres** s'ouvre à la première installation. Pour la rouvrir : `about:addons` → AI Chat Sidebar → **Options**, ou le bouton ⚙ de la barre latérale.
+
+### 5.1 Ajouter un fournisseur
+
+1. Onglet **Fournisseurs IA** → **Ajouter un fournisseur**.
+2. Choisissez un **préréglage** (le nom, le type d'API et l'URL sont remplis) ou **Personnalisé** :
+
+   | Service | Type | URL de base |
+   |---|---|---|
+   | OpenAI | compatible OpenAI | `https://api.openai.com/v1` |
+   | Anthropic | Anthropic | `https://api.anthropic.com` |
+   | Mistral | compatible OpenAI | `https://api.mistral.ai/v1` |
+   | Groq | compatible OpenAI | `https://api.groq.com/openai/v1` |
+   | OpenRouter | compatible OpenAI | `https://openrouter.ai/api/v1` |
+   | Albert API (DINUM) | compatible OpenAI | `https://albert.api.etalab.gouv.fr/v1` (clé créée sur le Playground Albert, connexion ProConnect) |
+   | MirAI API (ministère de l'Intérieur) | compatible OpenAI | `https://api.mirai.interieur.gouv.fr/v1` (API interne ; URL et jeton à confirmer auprès de votre référent) |
+   | Ollama (local) | compatible OpenAI | `http://localhost:11434/v1` |
+   | LM Studio (local) | compatible OpenAI | `http://localhost:1234/v1` |
+
+3. Collez votre **token** (clé API). Laissez vide pour Ollama / LM Studio.
+4. Cliquez sur **Tester et charger les modèles**.
+   - Firefox demande l'**autorisation d'accéder à ce serveur** : acceptez (l'extension ne demande aucun accès réseau à l'installation).
+   - La liste des modèles s'affiche ; seuls les modèles de **génération de texte** sont proposés pour discuter (les modèles d'embeddings sont réservés au RAG).
+5. Choisissez un **modèle par défaut**, puis **Enregistrer**.
+
+La clé est enregistrée **chiffrée**. Dans la liste des fournisseurs, elle apparaît masquée (`sk-a…1234`) : **Afficher** la montre en clair, **Copier** la copie. Le bouton **Afficher** du formulaire fait de même pendant la saisie.
+
+### 5.1 bis Protéger les clés par un mot de passe principal (recommandé)
+
+Paramètres → **Général** → **Protection des clés API** → saisissez deux fois un mot de passe (8 caractères minimum) → **Protéger par mot de passe**.
+- Il est demandé **une fois par session du navigateur** (bandeau 🔒 dans la barre latérale et les paramètres).
+- **Changer**, **Verrouiller maintenant** ou **Supprimer le mot de passe** : même section.
+- **Mot de passe oublié** : « Mot de passe oublié : effacer les clés » dans le bandeau 🔒 ; la configuration est conservée, seules les clés sont à ressaisir.
+
+> **Ollama** : si le test renvoie `403`, relancez Ollama avec la variable d'environnement
+> `OLLAMA_ORIGINS="moz-extension://*"` (puis redémarrez le service).
+
+### 5.2 Premier message
+
+1. Ouvrez la barre latérale : bouton **AI Chat** de la barre d'outils, ou **Alt + Maj + Y**.
+2. Choisissez le **fournisseur** et le **modèle** en haut (↻ recharge la liste depuis l'API ; « Autre modèle… » permet de saisir un nom).
+3. Écrivez votre message, **Entrée** pour envoyer (**Maj + Entrée** pour un saut de ligne, **Échap** pour arrêter).
+
+Options : Paramètres → **Général** → **Affichage** → « Titre de l'application » pour personnaliser le nom affiché, et « Fenêtre popup » pour ouvrir le chat en popup plutôt qu'en barre latérale.
+
+---
+
+## 6. Fonctions optionnelles
+
+### Outils MCP
+
+Paramètres → **Outils MCP** → **Ajouter** → URL du serveur (ex. `https://exemple.org/mcp`) + token éventuel → **Tester la connexion** (liste des outils) → **Enregistrer**.
+Seuls les serveurs **HTTP(S)** sont pris en charge ; un serveur « stdio » doit être exposé par un pont HTTP.
+Chaque exécution d'outil demande votre confirmation (**Autoriser / Toujours autoriser / Refuser**).
+
+### Base documentaire (RAG)
+
+Paramètres → **RAG** :
+1. *(Optionnel)* **Embeddings** : choisissez un fournisseur et un modèle d'embeddings (recherche hybride plus pertinente). Sans cela, la recherche est lexicale.
+2. Créez une **collection**, puis importez des fichiers : texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Les PDF et documents Office ne sont pas lus.
+3. Dans la barre latérale, bouton **Outils** → cochez la collection.
+
+### Recherche web
+
+Paramètres → **Général** → **Recherche web** → cochez l'activation, choisissez le moteur (DuckDuckGo sans clé, SearXNG, Brave Search) → **Tester la recherche**. Firefox demande l'accès aux sites.
+Raccourci : bouton 🌐 de la barre latérale. La lecture de page (`web_fetch`) demande **toujours** confirmation.
+
+### Indicateur énergie / CO₂
+
+Activé par défaut sous chaque réponse. Paramètres → **Général** → **Énergie et CO₂** :
+- **Méthode de calcul** : EcoLogits (par défaut) ou SAEF ;
+- **Chiffres du fournisseur** prioritaires quand il en donne (Albert / OpenGateLLM) ;
+- **Électricité du centre de données** : automatique ou pays au choix.
+
+### Envoyer une réponse par e-mail
+
+Sous chaque réponse, bouton **E-mail** → renseignez les destinataires (séparés par des virgules), la copie, l'objet (proposé d'après votre question) et le texte → **Ouvrir dans ma messagerie**. Votre messagerie habituelle s'ouvre avec le brouillon : vérifiez-le et cliquez sur **Envoyer**.
+- La messagerie utilisée est celle que Firefox associe aux liens e-mail : Paramètres de Firefox → **Général** → **Applications** → type de contenu **mailto** (Thunderbird, Outlook, Gmail, etc.).
+- Texte très long : il est copié dans le presse-papiers, collez-le dans le brouillon (Ctrl + V).
+- Les derniers destinataires sont proposés la fois suivante.
+
+### Limite de requêtes (HTTP 429)
+
+Paramètres → **Général** : durée d'attente avant de proposer la relance (180 s par défaut) et relance automatique optionnelle.
+
+---
+
+## 7. Mettre à jour
+
+- **Version signée** : installez le nouveau `.xpi` par-dessus l'ancien (même procédure qu'à l'option A). Vos réglages, tokens, conversations et collections sont conservés.
+- **Version temporaire** : `about:debugging` → **Recharger**, ou rechargez le nouveau fichier.
+
+*Avant une mise à jour importante*, sauvegardez votre configuration : Paramètres → **Général** → **Exporter la configuration** (les tokens ne sont pas inclus par défaut).
+
+---
+
+## 8. Désinstaller
+
+`about:addons` → AI Chat Sidebar → **…** → **Supprimer**.
+La désinstallation efface les réglages, tokens, conversations et collections RAG stockés par l'extension.
+
+---
+
+## 9. Dépannage
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| « Ce module ne peut pas être installé car il n'a pas été vérifié » | fichier non signé dans Firefox standard | utilisez la version signée, ou l'[option B](#option-b--test-temporaire-non-signée-tout-firefox) |
+| Le bouton AI Chat n'apparaît pas | bouton non épinglé | icône 🧩 → épingler AI Chat ; sinon **Alt + Maj + Y** |
+| `HTTP 401` | token invalide ou expiré | recollez le token, vérifiez ses droits |
+| `HTTP 403` avec Ollama / serveur local | origine refusée | `OLLAMA_ORIGINS="moz-extension://*"` puis redémarrer Ollama |
+| `HTTP 404` | URL de base incorrecte | vérifiez la fin de l'URL (souvent `/v1`) |
+| `HTTP 422 … Model has wrong type` | modèle d'embeddings utilisé pour discuter (ou l'inverse) | choisissez un modèle de génération de texte ; les embeddings se règlent dans l'onglet RAG |
+| `HTTP 429` | quota ou débit dépassé | l'extension attend puis propose **Relancer** |
+| « Connexion impossible » / accès refusé | autorisation d'accès au serveur non accordée | relancez **Tester et charger les modèles** et acceptez la demande de Firefox |
+| Aucun modèle dans la liste | l'API ne publie pas `/models` | « Autre modèle… » dans la barre latérale, saisissez le nom |
+| La réponse s'arrête quand je clique ailleurs | mode popup | utilisez la barre latérale pour les réponses longues |
+| « E-mail » n'ouvre aucune messagerie | aucune application associée aux liens `mailto` | Paramètres de Firefox → Général → Applications → **mailto** : choisissez votre messagerie |
+| Bandeau « 🔒 Clés API verrouillées » | mot de passe principal non saisi depuis le démarrage de Firefox | saisissez-le dans le bandeau |
+| « Certaines clés API n'ont pas pu être déchiffrées » | clé de chiffrement du navigateur perdue (données de l'extension effacées) | ressaisissez les clés concernées |
+| Import Chroma incomplet | base en mode WAL non synchronisée | fermez Chroma avant l'import |
+
+Pour les erreurs techniques : `about:debugging` → AI Chat Sidebar → **Examiner** → onglet **Console**.
+
+---
+
+## 10. Données et sécurité
+
+- L'extension **n'a pas de serveur** : vos messages ne partent que vers les URLs que vous configurez (fournisseurs, MCP, RAG distant, moteur de recherche).
+- Les **clés API sont chiffrées** dans votre profil Firefox. Pour qu'elles restent illisibles même en cas de copie du profil, définissez un **mot de passe principal** (Paramètres → Général → Protection des clés API) ; il sera demandé une fois par session du navigateur. **S'il est perdu, les clés doivent être ressaisies.** Utilisez des clés révocables, à droits limités.
+- Chaque exécution d'outil est soumise à confirmation ; un document ou une page lue peut contenir des instructions malveillantes, vérifiez ce que vous autorisez.
+- N'importez que des **fichiers de configuration de confiance**.
+- L'indicateur énergie / CO₂ est une **estimation** (ordre de grandeur à un facteur 2 ou 3 près).
+
+---
+
+*Documentation complémentaire : `README.md` (fonctions, architecture, CI/CD, Docker) et dossier `specs/` (spécifications).*

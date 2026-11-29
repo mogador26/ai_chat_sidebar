@@ -1,0 +1,726 @@
+// Test d'intégration de la barre latérale dans jsdom : vrai sidebar.html, vrai sidebar.js,
+// faux serveur LLM (OpenAI) et faux serveur MCP (Streamable HTTP) en HTTP local.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { JSDOM } from "jsdom";
+import "fake-indexeddb/auto";
+import { listen, readBody, sse, sleep } from "./helpers.js";
+
+const html = fs.readFileSync(new URL("../sidebar/sidebar.html", import.meta.url), "utf8").replace(/<script[\s\S]*?<\/script>/g, "");
+
+let dom;
+function installDom() {
+  dom = new JSDOM(html, { pretendToBeVisual: true, url: "http://localhost/" });
+  const w = dom.window;
+  globalThis.window = w;
+  globalThis.document = w.document;
+  globalThis.requestAnimationFrame = w.requestAnimationFrame.bind(w);
+  globalThis.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
+  Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (t) => (globalThis.__clip = t) } }, configurable: true });
+  globalThis.innerHeight = 800;
+}
+installDom();
+globalThis.__AICHAT_NO_AUTOINIT__ = true;
+const { init } = await import("../sidebar/sidebar.js");
+const store = await import("../lib/storage.js");
+
+async function waitFor(fn, { timeout = 4000, label = "condition" } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      const v = fn();
+      if (v) return v;
+    } catch {
+      /* réessayer */
+    }
+    if (Date.now() - t0 > timeout) throw new Error(`timeout : ${label}`);
+    await sleep(15);
+  }
+}
+
+// ---- Faux serveurs -----------------------------------------------------------------------------
+
+function llmServer(script) {
+  const requests = [];
+  const ctl = { limit: 0 }; // nombre de réponses 429 à renvoyer avant de répondre normalement
+  return listen(async (req, res) => {
+    const body = await readBody(req);
+    if (req.method === "POST" && ctl.limit > 0) {
+      ctl.limit--;
+      requests.push({ ...body, rateLimited: true });
+      res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "0" });
+      return res.end(JSON.stringify({ error: { message: "Rate limit reached" } }));
+    }
+    if (req.headers.authorization !== "Bearer tok") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "Clé invalide" } }));
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ data: [{ id: "m1" }, { id: "m2" }, { id: "m3-new" }] }));
+    }
+    requests.push(body);
+    const s = sse(res);
+    await script(body, requests.length, s);
+    s.send("[DONE]");
+    s.end();
+  }).then((srv) => ({ ...srv, requests, ctl }));
+}
+const text = (s, t) => s.send({ choices: [{ delta: { content: t } }] });
+const call = (s, id, name, args) => s.send({ choices: [{ delta: { tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] } }] });
+
+function mcpServer() {
+  const calls = [];
+  return listen(async (req, res) => {
+    const body = await readBody(req);
+    if (body.id === undefined) {
+      res.writeHead(202);
+      return res.end();
+    }
+    const reply = (result, headers = {}) => {
+      res.writeHead(200, { "Content-Type": "application/json", ...headers });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    };
+    if (body.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: {} }, { "Mcp-Session-Id": "s1" });
+    if (body.method === "tools/list") return reply({ tools: [{ name: "echo", description: "Répète le texte", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] });
+    if (body.method === "tools/call") {
+      calls.push(body.params);
+      return reply({ content: [{ type: "text", text: `ECHO:${body.params.arguments.text}` }] });
+    }
+    reply({});
+  }).then((srv) => ({ ...srv, calls }));
+}
+
+async function resetStore() {
+  await store.saveProviders([]);
+  await store.saveMcpServers([]);
+  await store.saveRemoteRag([]);
+  await store.deleteAllConversations();
+  await store.setLastConversationId(null);
+  await store.saveSettings({ ...store.DEFAULT_SETTINGS });
+}
+
+async function boot({ llm, llm2, mcp, settings = {}, providers } = {}) {
+  installDom();
+  await resetStore();
+  if (llm) await store.saveProviders([store.newProvider({ id: "p1", name: "Mock", baseUrl: llm.url + "/v1", token: "tok", defaultModel: "m1", models: ["m1", "m2"] })]);
+  if (providers) await store.saveProviders(providers);
+  if (llm2) {
+    // Second fournisseur dont la liste de modèles n'est pas encore connue
+    await store.saveProviders([
+      ...(await store.loadConfig()).providers,
+      store.newProvider({ id: "p2", name: "Second", baseUrl: llm2.url + "/v1", token: "tok", defaultModel: "", models: [] }),
+    ]);
+  }
+  if (mcp) await store.saveMcpServers([store.newMcpServer({ id: "s1", name: "Mock", url: mcp.url + "/mcp" })]);
+  await store.saveSettings(settings);
+  const app = await init();
+  if (mcp) await app.state.toolsReady;
+  return app;
+}
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const submit = (app, msg) => {
+  app.ui.input.value = msg;
+  app.ui.form.requestSubmit();
+};
+const lastAssistantText = () => $$(".msg.assistant .bubble").at(-1)?.textContent ?? "";
+
+// ---- Tests --------------------------------------------------------------------------------------
+
+test("sidebar : sans fournisseur, écran d'accueil avec bouton de configuration ; envoi refusé proprement", async () => {
+  const app = await boot();
+  assert.match($(".welcome").textContent, /fournisseur/i);
+  assert.ok($(".welcome button"));
+  submit(app, "bonjour");
+  await waitFor(() => $(".notice.warn"), { label: "avertissement" });
+  assert.match($(".notice.warn").textContent, /fournisseur/i);
+  assert.equal(app.state.conv, null);
+});
+
+test("sidebar : chat en streaming en Markdown, sauvegarde, restauration à la réouverture", async () => {
+  const llm = await llmServer(async (body, n, s) => {
+    text(s, "Voici **du gras** et ");
+    await sleep(20);
+    text(s, "`du code`.\n\n```js\nconst x = 1;\n```");
+  });
+  try {
+    let app = await boot({ llm });
+    assert.equal(app.ui.provider.value, "p1");
+    assert.equal(app.ui.model.value, "m1");
+    submit(app, "Salut <b>toi</b>");
+    await waitFor(() => $(".msg.user"));
+    assert.equal($(".msg.user .bubble").textContent, "Salut <b>toi</b>"); // texte brut, pas de HTML
+    assert.equal($(".msg.user b"), null);
+    await waitFor(() => $(".msg.assistant .codeblock"), { label: "réponse" });
+    await waitFor(() => !app.state.running, { label: "fin du tour" });
+    assert.equal($(".msg.assistant strong").textContent, "du gras");
+    assert.equal($(".msg.assistant pre code").textContent, "const x = 1;");
+    assert.ok(!$(".msg.assistant .bubble").classList.contains("typing"));
+    assert.equal(llm.requests[0].model, "m1");
+    assert.equal(llm.requests[0].messages.at(-1).content, "Salut <b>toi</b>");
+
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.deepEqual(saved.messages.map((m) => m.role), ["user", "assistant"]);
+    assert.equal(saved.title, "Salut <b>toi</b>");
+
+    // Réouverture : la dernière conversation est restaurée
+    app = await (async () => {
+      installDom();
+      return init();
+    })();
+    await waitFor(() => $(".msg.assistant strong"), { label: "restauration" });
+    assert.equal($$(".msg").length, 2);
+    assert.ok($(".msg.assistant .regen"), "bouton Régénérer sur le dernier message");
+
+    // Régénérer : remplace la réponse
+    $(".msg.assistant .regen").click();
+    await waitFor(() => llm.requests.length === 2, { label: "2e requête" });
+    await waitFor(() => !app.state.running);
+    assert.equal(llm.requests[1].messages.filter((m) => m.role === "user").length, 1);
+    assert.equal($$(".msg.assistant").length, 1);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : outil MCP avec confirmation — Autoriser, puis 'Toujours autoriser' sans nouvelle demande", async () => {
+  const mcp = await mcpServer();
+  const llm = await llmServer(async (body, n, s) => {
+    const last = body.messages.at(-1);
+    if (last.role === "user") call(s, "c" + n, "Mock__echo", { text: last.content });
+    else text(s, `Terminé : ${last.content}`);
+  });
+  try {
+    const app = await boot({ llm, mcp });
+    assert.equal($("#btn-tools").dataset.count, "1");
+
+    submit(app, "un");
+    const approval = await waitFor(() => $(".tc-approval:not([hidden])"), { label: "demande de confirmation" });
+    assert.match(approval.textContent, /Autoriser l'exécution/);
+    assert.equal(mcp.calls.length, 0, "rien n'est exécuté avant accord");
+    assert.match($(".toolcard .tc-args").textContent, /"text": "un"/);
+    assert.equal($(".toolcard .tc-status").textContent, "confirmation requise");
+    [...approval.querySelectorAll("button")].find((b) => b.textContent === "Autoriser").click();
+    await waitFor(() => !app.state.running, { label: "fin du tour 1" });
+    assert.deepEqual(mcp.calls, [{ name: "echo", arguments: { text: "un" } }]);
+    assert.equal($(".toolcard .tc-status").textContent, "terminé");
+    assert.equal($(".toolcard .tc-result").textContent, "ECHO:un");
+    assert.equal(lastAssistantText(), "Terminé : ECHO:un");
+
+    submit(app, "deux");
+    const a2 = await waitFor(() => $$(".tc-approval:not([hidden])")[0], { label: "2e confirmation" });
+    [...a2.querySelectorAll("button")].find((b) => b.textContent === "Toujours autoriser").click();
+    await waitFor(() => !app.state.running, { label: "fin du tour 2" });
+    assert.deepEqual(app.state.cfg.settings.approvedTools, ["mcp:s1:echo"]);
+    assert.equal(mcp.calls.length, 2);
+
+    submit(app, "trois"); // plus de confirmation
+    await waitFor(() => mcp.calls.length === 3, { label: "exécution directe" });
+    await waitFor(() => !app.state.running, { label: "fin du tour 3" });
+    assert.equal($$(".tc-approval:not([hidden])").length, 0);
+    assert.equal(lastAssistantText(), "Terminé : ECHO:trois");
+
+    // Persistance : les résultats d'outils sont restaurés dans les cartes
+    installDom();
+    await init();
+    await waitFor(() => $$(".toolcard").length === 3, { label: "cartes restaurées" });
+    assert.deepEqual($$(".toolcard .tc-result").map((r) => r.textContent), ["ECHO:un", "ECHO:deux", "ECHO:trois"]);
+  } finally {
+    await llm.close();
+    await mcp.close();
+  }
+});
+
+test("sidebar : refus d'un outil => non exécuté, le modèle est informé", async () => {
+  const mcp = await mcpServer();
+  const llm = await llmServer(async (body, n, s) => {
+    const last = body.messages.at(-1);
+    if (last.role === "user") call(s, "c1", "Mock__echo", { text: "x" });
+    else text(s, "Compris, sans l'outil.");
+  });
+  try {
+    const app = await boot({ llm, mcp });
+    submit(app, "fais-le");
+    const approval = await waitFor(() => $(".tc-approval:not([hidden])"));
+    [...approval.querySelectorAll("button")].find((b) => b.textContent === "Refuser").click();
+    await waitFor(() => !app.state.running);
+    assert.equal(mcp.calls.length, 0);
+    assert.equal($(".toolcard .tc-status").textContent, "refusé");
+    assert.match(llm.requests[1].messages.at(-1).content, /refusé/);
+    assert.equal(lastAssistantText(), "Compris, sans l'outil.");
+  } finally {
+    await llm.close();
+    await mcp.close();
+  }
+});
+
+test("sidebar : bouton Arrêter pendant le streaming conserve le texte partiel ; Échap pendant une confirmation", async () => {
+  const mcp = await mcpServer();
+  const llm = await llmServer(async (body, n, s) => {
+    if (body.messages.at(-1).content === "lent") {
+      text(s, "début");
+      await sleep(600);
+      text(s, " fin");
+    } else call(s, "c1", "Mock__echo", { text: "x" });
+  });
+  try {
+    const app = await boot({ llm, mcp });
+    submit(app, "lent");
+    await waitFor(() => /début/.test(lastAssistantText()));
+    assert.ok($("#send").classList.contains("stop"));
+    $("#send").click(); // => submit => stop
+    await waitFor(() => !app.state.running, { label: "arrêt" });
+    assert.equal(lastAssistantText(), "début");
+    assert.ok(!$("#send").classList.contains("stop"));
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.equal(saved.messages.at(-1).content, "début");
+
+    submit(app, "outil");
+    await waitFor(() => $(".tc-approval:not([hidden])"));
+    document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape" }));
+    await waitFor(() => !app.state.running, { label: "annulation de la confirmation" });
+    assert.equal(mcp.calls.length, 0);
+    assert.equal($$(".tc-approval:not([hidden])").length, 0);
+  } finally {
+    await llm.close();
+    await mcp.close();
+  }
+});
+
+test("sidebar : erreur HTTP lisible avec bouton Réessayer (le token n'apparaît jamais)", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const app = await boot({ llm });
+    await store.saveProviders([store.newProvider({ id: "p1", name: "Mock", baseUrl: llm.url + "/v1", token: "MAUVAIS-TOKEN-SECRET", defaultModel: "m1" })]);
+    app.state.cfg = await store.loadConfig();
+    submit(app, "salut");
+    const err = await waitFor(() => $(".error"), { label: "erreur affichée" });
+    assert.match(err.textContent, /401/);
+    assert.match(err.textContent, /Clé invalide/);
+    assert.match(err.textContent, /vérifiez le token/);
+    assert.ok(!document.body.textContent.includes("MAUVAIS-TOKEN-SECRET"));
+    await waitFor(() => !app.state.running);
+
+    await store.saveProviders([store.newProvider({ id: "p1", name: "Mock", baseUrl: llm.url + "/v1", token: "tok", defaultModel: "m1" })]);
+    app.state.cfg = await store.loadConfig();
+    $(".error button").click();
+    await waitFor(() => lastAssistantText() === "ok", { label: "réessai réussi" });
+    assert.equal($(".error"), null);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : historique (ouvrir, rechercher, supprimer) et nouvelle conversation", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "réponse " + body.messages.at(-1).content));
+  try {
+    const app = await boot({ llm });
+    submit(app, "première question");
+    await waitFor(() => !app.state.running && /réponse/.test(lastAssistantText()));
+    await app.newChat();
+    assert.ok($(".welcome"));
+    submit(app, "seconde question");
+    await waitFor(() => !app.state.running && /seconde/.test(lastAssistantText()));
+
+    app.openPanel("history");
+    await waitFor(() => $$(".conv").length === 2, { label: "liste d'historique" });
+    assert.deepEqual($$(".conv-title").map((t) => t.textContent), ["seconde question", "première question"]);
+    const search = $("#panel input[type=search]");
+    search.value = "première";
+    search.dispatchEvent(new dom.window.Event("input"));
+    assert.equal($$(".conv").length, 1);
+    $(".conv-open").click();
+    await waitFor(() => $("#panel").hidden, { label: "panneau fermé" });
+    assert.equal($(".msg.user .bubble").textContent, "première question");
+
+    app.openPanel("history");
+    await waitFor(() => $$(".conv").length === 2);
+    $$(".conv .iconbtn")[1].click(); // supprime "première question" (conversation courante)
+    await waitFor(async () => (await store.listConversations()).length === 1, { label: "suppression" });
+    await waitFor(() => $(".welcome"), { label: "retour à l'accueil" });
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : panneau Outils (statut MCP, désactivation d'un outil, collections RAG) persiste les réglages", async () => {
+  const mcp = await mcpServer();
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  const ragdb = await import("../lib/ragdb.js");
+  try {
+    const col = await ragdb.createCollection("Docs");
+    await ragdb.addDocument(col.id, { name: "d.md", text: "Le turbocompresseur augmente la pression." });
+    const app = await boot({ llm, mcp });
+    assert.equal($("#btn-tools").dataset.count, "1");
+
+    app.openPanel("tools");
+    await waitFor(() => $(".src .badge.ok"), { label: "panneau outils" });
+    assert.match($(".src-head").textContent, /Mock/);
+    assert.match($(".src .badge").textContent, /1 outil/);
+    const boxes = $$("#panel input[type=checkbox]");
+    const toolBox = boxes.find((b) => /echo/.test(b.closest("label").textContent));
+    toolBox.checked = false;
+    toolBox.dispatchEvent(new dom.window.Event("change"));
+    await waitFor(() => app.state.cfg.settings.disabledTools.includes("mcp:s1:echo"), { label: "outil désactivé" });
+    assert.equal($("#btn-tools").dataset.count, undefined);
+
+    const docsBox = $$("#panel input[type=checkbox]").find((b) => /Docs/.test(b.closest("label").textContent));
+    docsBox.checked = true;
+    docsBox.dispatchEvent(new dom.window.Event("change"));
+    await waitFor(() => app.state.cfg.settings.ragCollectionIds.includes(col.id), { label: "collection activée" });
+    await waitFor(() => app.services.registry.list().some((t) => t.wireName === "rag_search"), { label: "outil rag_search" });
+    await waitFor(() => $("#btn-tools").dataset.count === "1");
+
+    await ragdb.deleteCollection(col.id);
+  } finally {
+    await llm.close();
+    await mcp.close();
+  }
+});
+
+test("sidebar : injection RAG automatique dans le prompt système", async () => {
+  const ragdb = await import("../lib/ragdb.js");
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const col = await ragdb.createCollection("Garage");
+    await ragdb.addDocument(col.id, { name: "moteur.md", text: "Le turbocompresseur augmente la pression d'admission du moteur." });
+    const app = await boot({ llm, settings: { ragCollectionIds: [col.id], ragAutoInject: true, toolsEnabled: false } });
+    submit(app, "À quoi sert le turbocompresseur ?");
+    await waitFor(() => !app.state.running && lastAssistantText() === "ok");
+    const sys = llm.requests[0].messages[0];
+    assert.equal(sys.role, "system");
+    assert.match(sys.content, /\[1\] moteur\.md \(collection : Garage\)/);
+    assert.match(document.body.textContent, /Sources injectées : moteur\.md \(Garage\)/);
+    await ragdb.deleteCollection(col.id);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : un message du modèle contenant du HTML hostile reste inerte", async () => {
+  const llm = await llmServer(async (body, n, s) =>
+    text(s, '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script> [clic](javascript:alert(1)) ![t](https://t.example/p.png)')
+  );
+  try {
+    const app = await boot({ llm });
+    submit(app, "x");
+    await waitFor(() => !app.state.running && lastAssistantText().length > 10);
+    const box = $(".msg.assistant .bubble");
+    assert.equal(box.querySelectorAll("img,script,iframe").length, 0);
+    assert.equal(box.querySelectorAll("a[href^='javascript']").length, 0);
+    assert.equal(globalThis.__pwned, undefined);
+    assert.equal(dom.window.__pwned, undefined);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : liste déroulante des modèles, actualisation depuis l'API, choix et saisie libre", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const app = await boot({ llm });
+    const opts = () => [...app.ui.model.options].map((o) => o.value);
+    assert.deepEqual(opts(), ["m1", "m2", "__custom__"]);
+
+    // Actualisation : la liste vient de /v1/models et est mémorisée dans le fournisseur
+    app.ui.btnModels.click();
+    await waitFor(() => opts().includes("m3-new"), { label: "liste actualisée" });
+    assert.deepEqual(opts(), ["m1", "m2", "m3-new", "__custom__"]);
+    assert.equal(app.ui.model.value, "m1");
+    assert.deepEqual((await store.loadConfig()).providers[0].models, ["m1", "m2", "m3-new"]);
+
+    // Choix d'un modèle : mémorisé et utilisé pour la requête
+    app.ui.model.value = "m3-new";
+    app.ui.model.dispatchEvent(new dom.window.Event("change"));
+    await waitFor(async () => true);
+    submit(app, "salut");
+    await waitFor(() => llm.requests.length === 1, { label: "requête" });
+    assert.equal(llm.requests[0].model, "m3-new");
+    await waitFor(() => !app.state.running);
+    assert.equal((await store.loadConfig()).settings.modelByProvider.p1, "m3-new");
+
+    // Saisie libre
+    app.ui.model.value = "__custom__";
+    app.ui.model.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(app.ui.modelCustom.hidden, false);
+    app.ui.modelCustom.value = "mon-modele";
+    app.ui.modelCustom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter" }));
+    await waitFor(() => app.ui.model.value === "mon-modele", { label: "modèle libre" });
+    assert.equal(app.ui.modelCustom.hidden, true);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : bouton recherche web (active les outils web) et classe popup", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const app = await boot({ llm });
+    assert.equal(app.ui.btnWeb.getAttribute("aria-pressed"), "false");
+    app.ui.btnWeb.click();
+    await waitFor(() => app.ui.btnWeb.getAttribute("aria-pressed") === "true", { label: "web activé" });
+    assert.equal((await store.loadConfig()).settings.webSearchEnabled, true);
+    await waitFor(() => app.services.registry.list().some((t) => t.wireName === "web_search"), { label: "outil web_search" });
+    app.ui.btnWeb.click();
+    await waitFor(() => app.ui.btnWeb.getAttribute("aria-pressed") === "false", { label: "web désactivé" });
+    assert.equal((await store.loadConfig()).settings.webSearchEnabled, false);
+
+    installDom();
+    dom.reconfigure({ url: "http://localhost/sidebar.html?mode=popup" });
+    globalThis.location = dom.window.location;
+    await init();
+    delete globalThis.location;
+    assert.ok(document.body.classList.contains("popup"));
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : HTTP 429 => attente avec compte à rebours, puis relance proposée et poursuite de la question", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Voici la réponse."));
+  try {
+    llm.ctl.limit = 1;
+    const app = await boot({ llm, settings: { rateLimitWaitSec: 1 } });
+    submit(app, "Ma question");
+    const box = await waitFor(() => $(".ratelimit"), { label: "boîte d'attente 429" });
+    assert.match(box.textContent, /429/);
+    assert.match(box.textContent, /relance possible dans 0:0[01]/);
+    assert.equal($(".error"), null); // pas l'erreur générique
+    assert.equal(app.state.running, false); // la saisie reste libre pendant l'attente
+
+    // Fin du délai : la relance est proposée (pas automatique par défaut)
+    await waitFor(() => /Délai écoulé/.test($(".ratelimit")?.textContent ?? ""), { label: "délai écoulé" });
+    assert.equal(llm.requests.length, 1);
+    const btn = [...$$(".ratelimit button")].find((b) => b.textContent === "Relancer");
+    assert.ok(btn);
+    btn.click();
+    await waitFor(() => /Voici la réponse/.test(lastAssistantText()), { label: "réponse après relance" });
+    assert.equal($(".ratelimit"), null);
+    assert.equal(llm.requests.length, 2);
+    // La question est conservée une seule fois dans l'historique
+    assert.deepEqual(llm.requests[1].messages.filter((m) => m.role === "user").map((m) => m.content), ["Ma question"]);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : HTTP 429 avec relance automatique (3 essais max) et bouton Annuler", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "OK enfin"));
+  try {
+    llm.ctl.limit = 2;
+    const app = await boot({ llm, settings: { rateLimitWaitSec: 1, rateLimitAutoRetry: true } });
+    submit(app, "Question");
+    await waitFor(() => /OK enfin/.test(lastAssistantText()), { timeout: 8000, label: "réponse après deux 429" });
+    assert.equal(llm.requests.length, 3);
+    assert.equal($(".ratelimit"), null);
+
+    // Annuler : la boîte disparaît et rien n'est relancé
+    llm.ctl.limit = 1;
+    submit(app, "Autre question");
+    await waitFor(() => $(".ratelimit"), { label: "nouvelle attente" });
+    [...$$(".ratelimit button")].find((b) => b.textContent === "Annuler").click();
+    assert.equal($(".ratelimit"), null);
+    await sleep(1400);
+    assert.equal(llm.requests.length, 4);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : changer de fournisseur met à jour la liste des modèles, la conversation et les réglages", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "réponse 1"));
+  const llm2 = await llmServer(async (body, n, s) => text(s, "réponse 2"));
+  try {
+    const app = await boot({ llm, llm2 });
+    const opts = () => [...app.ui.model.options].map((o) => o.value);
+    const change = (sel, value) => {
+      sel.value = value;
+      sel.dispatchEvent(new dom.window.Event("change"));
+    };
+    assert.deepEqual([...app.ui.provider.options].map((o) => o.value), ["p1", "p2"]);
+    assert.deepEqual(opts(), ["m1", "m2", "__custom__"]);
+
+    // Une conversation est en cours avec le fournisseur 1 (cas qui réaffichait l'ancien fournisseur)
+    submit(app, "salut");
+    await waitFor(() => /réponse 1/.test(lastAssistantText()), { label: "réponse du fournisseur 1" });
+
+    change(app.ui.provider, "p2");
+    await waitFor(() => opts().includes("m3-new"), { label: "modèles du fournisseur 2 chargés depuis l'API" });
+    assert.equal(app.ui.provider.value, "p2"); // la sélection n'est pas annulée
+    assert.deepEqual(opts(), ["m1", "m2", "m3-new", "__custom__"]);
+    assert.equal(app.state.conv.providerId, "p2");
+    await waitFor(async () => (await store.loadConfig()).settings.activeProviderId === "p2", { label: "réglage enregistré" });
+    assert.deepEqual((await store.loadConfig()).providers.find((p) => p.id === "p2").models, ["m1", "m2", "m3-new"]);
+
+    // Le message suivant part chez le nouveau fournisseur
+    submit(app, "suite");
+    await waitFor(() => /réponse 2/.test(lastAssistantText()), { label: "réponse du fournisseur 2" });
+    assert.equal(llm.requests.length, 1);
+    assert.equal(llm2.requests.length, 1);
+    assert.equal(app.ui.provider.value, "p2");
+
+    // Retour au fournisseur 1 : sa liste, et son dernier modèle
+    change(app.ui.provider, "p1");
+    await waitFor(() => !opts().includes("m3-new"), { label: "liste du fournisseur 1" });
+    assert.deepEqual(opts(), ["m1", "m2", "__custom__"]);
+    assert.equal(app.ui.provider.value, "p1");
+    await sleep(100);
+    assert.equal(app.ui.provider.value, "p1"); // stable après le re-rendu dû à la sauvegarde des réglages
+  } finally {
+    await llm.close();
+    await llm2.close();
+  }
+});
+
+test("sidebar : un modèle d'embeddings n'est jamais proposé ni choisi pour discuter (erreur 422 « wrong type »)", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    // Fournisseur dont la liste commence par un modèle d'embeddings, avec un défaut invalide hérité d'une ancienne version
+    const app = await boot({ providers: [store.newProvider({ id: "p1", name: "Mock", baseUrl: llm.url + "/v1", token: "tok", defaultModel: "BAAI/bge-m3", models: ["BAAI/bge-m3", "llama-70b", "whisper-large-v3"] })] });
+    const opts = [...app.ui.model.options].map((o) => o.value);
+    assert.deepEqual(opts.filter((o) => o !== "__custom__"), ["llama-70b"]);
+    assert.equal(app.ui.model.value, "llama-70b");
+    submit(app, "bonjour");
+    await waitFor(() => llm.requests.length === 1, { label: "requête" });
+    assert.equal(llm.requests[0].model, "llama-70b");
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : indicateur énergie / CO₂ sous la réponse, conservé dans l'historique, désactivable", async () => {
+  const llm = await llmServer(async (body, n, s) => {
+    text(s, "Voici une réponse.");
+    s.send({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 500 } });
+  });
+  try {
+    const app = await boot({ llm, providers: [store.newProvider({ id: "p1", name: "Mock", baseUrl: llm.url + "/v1", token: "tok", defaultModel: "llama-3.3-70b", models: ["llama-3.3-70b"] })] });
+    submit(app, "bonjour");
+    const sum = await waitFor(() => $(".msg.assistant .energy summary"), { label: "indicateur affiché" });
+    // la latence mesurée (serveur simulé instantané) plafonne la part « serveur » : ≈ 0,19 Wh au lieu de 0,33 Wh
+    assert.match(sum.textContent, /^⚡ ≈ 0,\d+ Wh · ≈ 0,0\d+ g CO₂e \(EcoLogits\) — comme une ampoule LED de 10 W allumée \d+ s$/);
+    const details = $(".msg.assistant .energy-body").textContent;
+    assert.match(details, /500 tokens générés/);
+    assert.match(details, /70 milliards de paramètres/);
+    assert.match(details, /« France » \(≈ 45 g CO₂e\/kWh\)/); // serveur local -> France
+    await waitFor(() => !app.state.running);
+    const conv = await store.loadConversation(app.state.conv.id);
+    assert.equal(conv.messages.at(-1).energy.tokens, 500);
+
+    assert.match(details, /Méthode EcoLogits/);
+
+    // méthode SAEF : fourchette par classe, nom de la méthode affiché
+    app.state.cfg.settings = { ...app.state.cfg.settings, energyMethod: "saef" };
+    submit(app, "et avec SAEF ?");
+    await waitFor(() => $$(".msg.assistant .energy summary").length === 2, { label: "indicateur SAEF" });
+    const saef = $$(".msg.assistant .energy")[1];
+    assert.match(saef.querySelector("summary").textContent, /^⚡ 0,029 Wh à 0,081 Wh · .+ \(SAEF\) — comme /);
+    assert.match(saef.textContent, /Méthode SAEF \(SOMA AI\) : modèle moyen/);
+    await waitFor(() => !app.state.running);
+
+    // désactivé : plus d'indicateur pour les nouvelles réponses
+    await store.saveSettings({ showEnergy: false });
+    app.state.cfg.settings = { ...app.state.cfg.settings, showEnergy: false }; // (propagation de onChanged simulée)
+    submit(app, "encore");
+    await waitFor(() => $$(".msg.assistant").length === 3 && !app.state.running, { label: "3e réponse" });
+    assert.equal($$(".msg.assistant")[2].querySelector(".energy"), null);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : titre configurable (masqué en barre latérale, visible en popup et onglet)", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const app = await boot({ llm, settings: { appTitle: "Assistant Juridique" } });
+    assert.equal(document.title, "Assistant Juridique");
+    assert.equal(app.ui.appTitle.textContent, "Assistant Juridique");
+    assert.equal(app.ui.appTitle.hidden, true); // barre latérale : Firefox affiche le titre lui-même
+
+    installDom();
+    dom.reconfigure({ url: "http://localhost/sidebar.html?mode=popup" });
+    globalThis.location = dom.window.location;
+    const popup = await init();
+    delete globalThis.location;
+    assert.equal(popup.ui.appTitle.hidden, false);
+    assert.equal(popup.ui.appTitle.textContent, "Assistant Juridique");
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : clés verrouillées par mot de passe principal → envoi bloqué, déverrouillage dans le panneau", { timeout: 60000 }, async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Réponse après déverrouillage"));
+  try {
+    const app = await boot({ llm });
+    await store.setMasterPassword("motdepasse-test");
+    await store.lockVault();
+    app.state.cfg = await store.loadConfig();
+    submit(app, "bonjour");
+    const box = await waitFor(() => $(".notice.lock"), { label: "bannière de verrouillage" });
+    assert.match(box.textContent, /Clés API verrouillées/);
+    assert.equal(llm.requests.length, 0); // rien n'est envoyé sans la clé
+    const pwd = box.querySelector("input");
+    pwd.value = "faux";
+    box.querySelector("button").click();
+    await waitFor(() => /incorrect/.test(box.textContent), { label: "mot de passe refusé" });
+    pwd.value = "motdepasse-test";
+    box.querySelector("button").click();
+    await waitFor(() => !$(".notice.lock"), { label: "déverrouillé" });
+    assert.equal(app.state.cfg.providers[0].token, "tok");
+    submit(app, "bonjour");
+    await waitFor(() => /Réponse après déverrouillage/.test(lastAssistantText()), { label: "réponse" });
+    assert.equal(llm.requests.length, 1);
+  } finally {
+    await store.removeMasterPassword().catch(() => {});
+    await llm.close();
+  }
+});
+
+test("sidebar : envoyer une réponse par e-mail (brouillon dans la messagerie)", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Le délai légal est de **30 jours**."));
+  const opened = [];
+  globalThis.__AICHAT_OPEN_URL__ = (u) => opened.push(u);
+  try {
+    const app = await boot({ llm });
+    submit(app, "Quel est le délai de paiement ?");
+    await waitFor(() => /30 jours/.test(lastAssistantText()) && !app.state.running, { label: "réponse" });
+    $(".msg.assistant .mail-btn").click();
+    const form = $(".msg.assistant .mail-form");
+    assert.ok(form);
+    const [to, cc, subject] = form.querySelectorAll("input[type=text]");
+    const body = form.querySelector("textarea");
+    assert.equal(subject.value, "Quel est le délai de paiement ?");
+    assert.equal(body.value, "Question :\nQuel est le délai de paiement ?\n\nRéponse :\nLe délai légal est de **30 jours**.");
+    const open = [...form.querySelectorAll("button")].find((b) => /Ouvrir dans ma messagerie/.test(b.textContent));
+
+    to.value = "pas une adresse";
+    open.click();
+    await waitFor(() => /Adresse invalide/.test(form.textContent), { label: "adresse refusée" });
+    assert.equal(opened.length, 0);
+
+    to.value = "compta@exemple.fr";
+    form.querySelector("input[type=checkbox]").click(); // sans la question
+    assert.equal(body.value, "Le délai légal est de **30 jours**.");
+    open.click();
+    await waitFor(() => opened.length === 1, { label: "messagerie ouverte" });
+    const u = new URL(opened[0]);
+    assert.equal(u.protocol, "mailto:");
+    assert.equal(decodeURIComponent(u.pathname), "compta@exemple.fr");
+    assert.equal(u.searchParams.get("body"), "Le délai légal est de **30 jours**.");
+    await waitFor(async () => (await store.loadConfig()).settings.emailLastTo === "compta@exemple.fr", { label: "destinataire mémorisé" });
+
+    // texte long : copié dans le presse-papiers, lien court
+    body.value = "x".repeat(5000);
+    open.click();
+    await waitFor(() => opened.length === 2, { label: "2e ouverture" });
+    assert.ok(opened[1].length < 2000);
+    assert.match(form.textContent, /copié dans le presse-papiers/);
+  } finally {
+    delete globalThis.__AICHAT_OPEN_URL__;
+    await llm.close();
+  }
+});

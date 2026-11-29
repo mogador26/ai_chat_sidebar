@@ -1,0 +1,37 @@
+# Constitution — AI Chat Sidebar
+
+## Principes fondamentaux
+
+### I. Données locales, aucun serveur propre (NON NÉGOCIABLE)
+L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README.
+
+### II. Sécurité par défaut
+- Aucune insertion de HTML dynamique (`innerHTML`, `eval`, `Function`) : le DOM se construit par `createElement`/`textContent`. Les liens sont limités à `http(s)` et `mailto`, les images distantes ne sont jamais chargées.
+- Toute exécution d'outil demande confirmation par défaut (autoriser / toujours autoriser / refuser). Les résultats d'outils et les documents sont traités comme des **données non fiables** (prompt injection) ; le prompt système le rappelle au modèle.
+- Les secrets (tokens, clés API) ne sont jamais journalisés ni inclus dans les exports par défaut ; l'import conserve les secrets locaux ; les autorisations « toujours » ne s'importent pas.
+- Les accès aux adresses locales/privées par les outils pilotés par le modèle sont refusés.
+
+### III. Permissions minimales
+Aucun accès réseau à l'installation. Les permissions d'hôte sont **optionnelles** et demandées par origine, au moment où l'utilisateur configure ou active la fonction (appel `permissions.request` synchrone dans le gestionnaire de clic). Toute nouvelle permission du manifeste est justifiée dans la spec concernée.
+
+### IV. Test d'abord, contre des serveurs simulés
+Chaque fonction est vérifiée par des tests `node:test` qui exécutent le vrai code (pages jsdom + faux serveurs HTTP OpenAI/Anthropic/MCP/RAG/embeddings, `fake-indexeddb`). Un bug corrigé reçoit un test de non-régression. `npm test` et `npm run lint` (web-ext) doivent passer avant toute livraison. Les comportements qui ne se testent pas hors de Firefox (invites de permission, rendu, Android) sont listés comme « non vérifiés automatiquement ».
+
+### V. Simplicité technique
+Manifest V3, modules ES natifs, aucune étape de build ni bibliothèque d'exécution : le dossier est directement chargeable. Les dépendances de développement sont limitées à l'outillage de test. Toute complexité ajoutée (nouveau format, nouveau transport) doit être justifiée dans `plan.md`.
+
+### VI. Interface en français, erreurs actionnables
+Textes d'interface en français. Les erreurs réseau/API disent quoi vérifier (token, URL, CORS/`OLLAMA_ORIGINS`, autorisation d'accès) plutôt que d'exposer une exception brute.
+
+## Contraintes techniques
+- Firefox ≥ 140 (bureau) ; Android : mode dégradé (chat ouvert dans un onglet), non testé.
+- CSP `script-src 'self'` ; pas de script distant.
+- Stockage : `storage.local` (configuration, conversations), IndexedDB (RAG). Clés API chiffrées (AES-256-GCM) : clé locale non extractible par défaut, mot de passe principal optionnel (feature 007).
+
+## Processus de développement
+Spec-Driven Development selon [GitHub Spec Kit](https://github.com/github/spec-kit), indépendant de l'outil ou de l'agent utilisé : phases Constitution → Specify → Clarify → Plan → (Checklist) → Tasks → Analyze → Implement → Converge, décrites dans [`AGENTS.md`](../../AGENTS.md) §4. Modèles : `.specify/templates/` ; création d'une feature : `.specify/scripts/bash/create-new-feature.sh`. `spec.md` décrit le quoi/pourquoi sans technologie, `plan.md` le comment (avec vérification de cette constitution), `tasks.md` des étapes testables (test avant implémentation). Les features 001 à 009 sont des rétro-spécifications de l'existant ; toute évolution passe d'abord par la spec. Commits au format Conventional Commits (versions calculées par release-please).
+
+## Gouvernance
+Cette constitution prévaut sur les autres pratiques. Un écart doit être consigné dans la section « Suivi de complexité » du `plan.md` concerné. Amendement : modifier ce fichier, incrémenter la version, noter la date.
+
+**Version** : 1.1.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-11-29

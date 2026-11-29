@@ -1,0 +1,188 @@
+# AI Chat Sidebar — extension Firefox
+
+Chat avec des LLM dans la barre latérale de Firefox, avec **outils MCP**, **RAG** et **configuration libre des API** (URL + token).
+
+- **Chat** en streaming (Markdown, blocs de code copiables, raisonnement repliable), historique des conversations, arrêt / régénération.
+- **Fournisseurs IA** : tout service *compatible OpenAI* (OpenAI, Mistral, Groq, OpenRouter, Gemini, Ollama, LM Studio, vLLM, LiteLLM…) et l'API **Anthropic**. Vous saisissez l'URL de base et le token ; plusieurs fournisseurs coexistent.
+- **Recherche web** : le modèle peut chercher sur Internet (`web_search`) et lire des pages (`web_fetch`), puis citer ses sources. Moteurs : DuckDuckGo (sans clé), SearXNG (votre instance), Brave Search (clé API). Bouton 🌐 dans la barre latérale pour l'activer/désactiver.
+- **Limite de requêtes (HTTP 429)** : si l'API répond 429, le chat se met en attente (3 minutes par défaut, réglable) avec compte à rebours, puis propose de relancer la question ; relance automatique optionnelle.
+- **Énergie et CO₂** : sous chaque réponse, une estimation de l'électricité consommée et des émissions, avec une analogie (« comme une ampoule LED de 10 W allumée 2 min »). Détails au clic : fourchette, tokens, taille du modèle, autres analogies, total de la conversation. Chiffres du fournisseur s'il les donne (Albert / OpenGateLLM), sinon méthode au choix dans Paramètres → Général : **EcoLogits** (modèle détaillé GPU + serveur + refroidissement) ou **SAEF** de SOMA AI (forfait par 1 000 tokens selon 3 classes de taille, cartes graphiques seules, chiffres environ 4 fois plus bas). La méthode utilisée est affichée à côté du résultat ; zone électrique réglable.
+- **Envoi par e-mail** : bouton « E-mail » sous chaque réponse → formulaire (destinataires, copie, objet, texte, question incluse ou non) → **votre messagerie** s'ouvre avec le brouillon (lien `mailto:`), vous vérifiez et envoyez. L'extension n'envoie rien elle-même et le modèle ne peut pas déclencher d'envoi. Texte long (> 2 000 caractères de lien) : copié dans le presse-papiers à coller.
+- **Titre configurable** : Paramètres → Général → Affichage → « Titre de l'application » (barre latérale, popup, onglet, info-bulle du bouton, page de paramètres).
+- **Popup ou barre latérale** : le bouton de la barre d'outils ouvre le chat dans une fenêtre popup ou dans la barre latérale (réglage dans Paramètres → Général → Affichage).
+- **Outils MCP** : serveurs distants en *Streamable HTTP* (repli automatique sur l'ancien transport HTTP+SSE).
+- **RAG** : collections locales (import de fichiers texte/Markdown/HTML/CSV/JSON/code, recherche hybride BM25 + embeddings) et services RAG HTTP externes. Le modèle les interroge via un outil, ou les extraits sont injectés automatiquement.
+
+## Téléchargement
+
+Les paquets sont générés par la CI et attachés aux **Releases** du dépôt GitHub créées par release-please (voir [CI/CD](#cicd-et-gestion-des-versions-release-please)) :
+
+| Fichier | Lien (dernière version) | Usage |
+|---|---|---|
+| Extension signée par Mozilla (`.xpi`) | [ai_chat_sidebar-signed.xpi](../../releases/latest/download/ai_chat_sidebar-signed.xpi) | installation permanente dans tout Firefox (si la signature est configurée dans la CI) |
+| Extension non signée (`.xpi`) | [ai_chat_sidebar.xpi](../../releases/latest/download/ai_chat_sidebar.xpi) | test temporaire, Firefox Developer Edition / Nightly / ESR |
+| Extension non signée (`.zip`) | [ai_chat_sidebar.zip](../../releases/latest/download/ai_chat_sidebar.zip) | même contenu que le `.xpi` non signé |
+
+Toutes les versions, avec leurs fichiers numérotés (`ai_chat_sidebar-X.Y.Z.xpi`, `…-X.Y.Z.zip`, `…-X.Y.Z-signed.xpi`) : [page des Releases](../../releases).
+
+Les liens ci-dessus sont relatifs au dépôt : ils fonctionnent tels quels sur GitHub une fois une première Release publiée. Hors GitHub, remplacez-les par l'adresse complète `https://github.com/<propriétaire>/<dépôt>/releases/latest/download/<fichier>`.
+Sur GitLab, les fichiers sont dans les artefacts du job `release` : `https://gitlab.com/<groupe>/<projet>/-/jobs/artifacts/<tag>/raw/dist/ai_chat_sidebar-X.Y.Z.xpi?job=release`.
+Pour les générer localement : `npm run build` (zip dans `dist/`), puis copie en `.xpi` — ou `docker build --output type=local,dest=dist .`. Mode d'emploi détaillé : [INSTALL.md](INSTALL.md).
+
+## Installation
+
+Prérequis : Firefox ≥ 140 (bureau).
+
+**Test rapide (temporaire)** : `about:debugging#/runtime/this-firefox` → « Charger un module complémentaire temporaire… » → sélectionner `manifest.json`.
+
+**Avec web-ext** : `npm install` puis `npm start` (lance un Firefox de développement avec l'extension).
+
+**Paquet** : `npm run build` produit `dist/*.zip`. Pour une installation permanente il faut le faire signer (AMO, « non répertorié » suffit pour un usage personnel).
+Avant de publier, changez l'identifiant `browser_specific_settings.gecko.id` dans `manifest.json` et relisez `data_collection_permissions`.
+
+Seuls les modèles de **génération de texte** sont proposés pour discuter : les modèles d'embeddings, de reranking, audio ou image sont repérés (par le champ `type` de l'API quand il existe, sinon par leur nom) et exclus de la liste et du choix automatique ; les embeddings se choisissent dans l'onglet RAG. Dans la barre latérale, changer de **fournisseur** recharge aussitôt la liste des modèles de ce fournisseur (interrogée sur son API si elle n'est pas encore connue) et reprend le dernier modèle utilisé avec lui. La liste déroulante **Modèle** propose les modèles du fournisseur choisi ; le bouton ↻ la met à jour depuis l'API (`/models`), et « Autre modèle… » permet de saisir un nom à la main.
+
+Le bouton de la barre d'outils (ou `Alt+Maj+Y`) ouvre la barre latérale. À la première installation, la page de paramètres s'ouvre.
+
+## Docker (tests, lint, empaquetage, signature)
+
+Le `Dockerfile` produit les paquets sans rien installer sur votre machine (Node 22 ; `ARG NODE_VERSION` pour en changer) :
+
+```
+docker build --output type=local,dest=dist .          # tests + lint, puis dist/*.xpi et dist/*.zip
+docker build --target check .                         # tests + lint seuls (CI)
+docker build --target signed \
+  --secret id=amo_key,env=WEB_EXT_API_KEY --secret id=amo_secret,env=WEB_EXT_API_SECRET \
+  --output type=local,dest=signed .                   # paquet signé par Mozilla
+```
+Le paquet n'est produit que si les tests et le lint passent. Les clés AMO passent par des secrets BuildKit : elles ne sont ni dans l'image ni dans son historique. La signature exige un `gecko.id` à vous dans `manifest.json`. L'image ne sert qu'à fabriquer des fichiers ; elle n'exécute pas Firefox.
+
+## CI/CD et gestion des versions (release-please)
+
+Le workflow GitHub `.github/workflows/ci.yml` gère les versions avec [release-please](https://github.com/googleapis/release-please) :
+
+1. **check** : `npm test` + `npm run lint`, sur chaque push et chaque demande de fusion.
+2. **package** : `dist/*.zip` et son double `dist/*.xpi`, après contrôle qu'aucun fichier de développement n'y figure, publiés comme artefacts du pipeline.
+3. **release-please**, à chaque push sur `main` : lit les messages de commit au format [Conventional Commits](https://www.conventionalcommits.org/fr/) et tient à jour une **Release PR** qui calcule la prochaine version, met à jour `CHANGELOG.md`, `package.json`, `package-lock.json` et la `version` de **`manifest.json`** (le plugin Firefox), déclarée dans `extra-files` de `release-please-config.json`. Le job **check** échoue si ces versions divergent.
+   - `fix: …` → version corrective (1.4.0 → 1.4.1) ;
+   - `feat: …` → version mineure (1.4.0 → 1.5.0) ;
+   - `feat!: …` ou `BREAKING CHANGE:` → version majeure (1.4.0 → 2.0.0) ;
+   - `docs:`, `chore:`, `test:`… → pas de nouvelle version.
+4. **publish** : quand la Release PR est fusionnée, release-please crée le tag `vX.Y.Z` et la Release GitHub ; ce job construit alors le plugin **en lui donnant la version du tag** (`manifest.json` → `X.Y.Z`, refus d'une version que Firefox n'accepte pas), le signe si les secrets `AMO_API_KEY` / `AMO_API_SECRET` existent, et attache à la Release `ai_chat_sidebar-X.Y.Z.zip`, `.xpi`, `-signed.xpi` et leurs copies à nom stable (liens de la section [Téléchargement](#téléchargement)).
+
+À configurer une fois dans le dépôt GitHub :
+- *Settings → Actions → General → Workflow permissions* : cocher **Allow GitHub Actions to create and approve pull requests** (sinon la Release PR ne peut pas être ouverte) ;
+- *(facultatif)* secret `RELEASE_PLEASE_TOKEN` (jeton personnel) : avec le jeton par défaut, la Release PR ne déclenche pas les tests ;
+- *(facultatif)* secrets `AMO_API_KEY` / `AMO_API_SECRET` pour la signature ; un `gecko.id` à vous est requis dans `manifest.json`.
+
+La version de départ est dans `.release-please-manifest.json` (`1.4.0`). Ne modifiez plus la version à la main : release-please s'en charge.
+`.gitlab-ci.yml` (GitLab) reste sur l'ancien fonctionnement : tests, paquets, puis signature et artefacts sur un tag `vX.Y.Z` créé à la main.
+
+## Configuration
+
+### 1. Fournisseur IA (Paramètres → Fournisseurs IA)
+
+« Ajouter un fournisseur », choisissez un préréglage (ou « Personnalisé »), renseignez le token, puis **« Tester et charger les modèles »**. Firefox demandera l'autorisation d'accéder à ce serveur : c'est nécessaire pour que les requêtes partent (l'extension ne demande aucun accès réseau à l'installation).
+
+| Service | Type | URL de base |
+|---|---|---|
+| OpenAI | compatible OpenAI | `https://api.openai.com/v1` |
+| Anthropic | Anthropic | `https://api.anthropic.com` |
+| Mistral | compatible OpenAI | `https://api.mistral.ai/v1` |
+| Groq | compatible OpenAI | `https://api.groq.com/openai/v1` |
+| OpenRouter | compatible OpenAI | `https://openrouter.ai/api/v1` |
+| Albert API (DINUM) | compatible OpenAI | `https://albert.api.etalab.gouv.fr/v1` — clé créée sur le Playground Albert (connexion ProConnect, agents publics) |
+| MirAI API (ministère de l'Intérieur) | compatible OpenAI | `https://api.mirai.interieur.gouv.fr/v1` — API interne du ministère et de ses partenaires ; URL et jeton à confirmer auprès de votre référent |
+| Ollama | compatible OpenAI | `http://localhost:11434/v1` |
+| LM Studio | compatible OpenAI | `http://localhost:1234/v1` |
+
+Les URLs sont celles des préréglages ; vérifiez-les dans la documentation de votre fournisseur si une requête échoue.
+
+**Ollama** : s'il répond `403`, démarrez-le avec `OLLAMA_ORIGINS="moz-extension://*"` puis redémarrez le service.
+Des en-têtes HTTP supplémentaires peuvent être ajoutés par fournisseur (organisation, version d'API…).
+
+### 1 bis. Recherche web (Paramètres → Général → Recherche web)
+
+Cochez « Activer la recherche web », choisissez le moteur et cliquez sur **« Tester la recherche »**. Firefox demande l'accès aux sites : « tous les sites » si la lecture de pages (`web_fetch`) est autorisée, sinon uniquement le moteur de recherche. Le bouton 🌐 de la barre latérale active/désactive rapidement les outils web.
+
+- **DuckDuckGo** : aucune clé, mais le service peut demander une vérification en cas d'usage intensif.
+- **SearXNG** : indiquez l'URL de l'instance ; le format JSON doit être activé (`search.formats: [html, json]`).
+- **Brave Search** : clé API requise.
+- `web_fetch` refuse les adresses locales/privées (localhost, 192.168.x.x, `.local`, métadonnées cloud…) et les redirections vers elles. Chaque appel reste soumis à confirmation : une page lue peut contenir des instructions malveillantes, et l'URL demandée est visible dans la carte d'outil avant exécution.
+- Les requêtes de recherche et les pages lues transitent par le moteur / les sites concernés, pas par un serveur de l'extension.
+
+### 1 ter. Limite de requêtes HTTP 429 (Paramètres → Général)
+
+Quand l'API renvoie `429`, le message n'est pas perdu : une boîte « Mise en attente » affiche un compte à rebours (défaut **180 s**, réglable de 1 à 3600 s). Si le serveur envoie un en-tête `Retry-After` plus long, il est respecté (plafonné à 1 h). À la fin du délai, le bouton **Relancer** reprend la même question avec le fournisseur et le modèle alors sélectionnés ; **Relancer maintenant** passe outre l'attente et **Annuler** abandonne. L'option « Relancer automatiquement » le fait seule (3 fois au plus). Le délai est ignoré si vous envoyez un autre message ou changez de conversation. Le compte à rebours s'arrête si la barre latérale ou le popup est fermé.
+
+### 2. Outils MCP (Paramètres → Outils MCP)
+
+Ajoutez l'URL du serveur (ex. `https://exemple.org/mcp`) et, si besoin, un token (envoyé en `Authorization: Bearer …`) ou des en-têtes. **« Tester la connexion »** liste les outils découverts.
+Une extension ne peut pas lancer de processus local : un serveur MCP « stdio » doit être exposé via un pont HTTP.
+
+### 3. RAG (Paramètres → RAG)
+
+- **Collections locales** : créez une collection, importez des fichiers ou collez du texte. Les PDF et documents Office ne sont pas lus (convertissez-les en texte).
+- **Import ChromaDB** : sélectionnez la base `chroma.sqlite3` (dossier de persistance de Chroma ≥ 0.4, jusqu'à 500 Mo) ou un export JSON/JSONL (`collection.get(include=["documents","metadatas"])`, liste d'objets `{id, document, metadata}`). Les enregistrements sont regroupés en un document par source (métadonnée `source`, `file_path`, `url`…), remis dans l'ordre (`chunk_index`…) puis ré-indexés avec les paramètres de la collection. **Les vecteurs de Chroma ne sont pas repris** : ils proviennent d'un autre modèle, or les questions doivent être encodées par le même modèle que les extraits. Si la base est en mode WAL, fermez Chroma avant l'import pour que tout soit écrit dans le fichier.
+- **Embeddings** (optionnel) : choisissez un fournisseur compatible OpenAI et un modèle d'embeddings. Sans cela, la recherche est lexicale (BM25) ; avec, elle devient hybride. Le modèle est mémorisé dans chaque collection à sa création ; « Réindexer » permet de changer.
+- **Services RAG distants** : URL en POST, modèle de corps JSON (`{{query}}`, `{{top_k}}`), chemin du résultat. Ils deviennent des outils au même titre que MCP.
+
+Dans la barre latérale, le bouton **Outils** permet d'activer/désactiver chaque outil, de cocher les collections utilisables et d'activer l'injection automatique des extraits.
+
+## Sécurité et confidentialité
+
+- L'extension n'a **pas de serveur propre** : vos messages, extraits RAG et résultats d'outils ne vont qu'aux URLs que vous configurez.
+- Les **clés API sont chiffrées** (AES-256-GCM) dans le profil Firefox et envoyées uniquement à leur URL. Par défaut, la clé de chiffrement est propre au navigateur et non exportable (elle protège le stockage, les exports et les sauvegardes, mais pas une copie complète du profil). Avec un **mot de passe principal** (Paramètres → Général → Protection des clés API ; PBKDF2-SHA-256, 600 000 itérations), les clés sont illisibles sans lui ; il est demandé une fois par session du navigateur, et sa perte oblige à ressaisir les clés. Les clés s'affichent masquées (`sk-a…1234`) avec des boutons **Afficher** et **Copier**. L'export de configuration exclut les clés par défaut.
+- **Confirmation avant chaque exécution d'outil** (activée par défaut ; « Toujours autoriser » par outil). Le résultat d'un outil ou un document peut contenir des instructions malveillantes (*prompt injection*) : un prompt système demande au modèle de les traiter comme des données, mais la confirmation reste la vraie protection.
+- Le rendu Markdown ne passe jamais par `innerHTML` ; seuls les liens `http(s)`/`mailto` sont cliquables et les images distantes ne sont jamais chargées (pas de pixel espion).
+- Pour MCP en HTTP+SSE, l'endpoint annoncé par le serveur doit rester sur la même origine (sinon le token pourrait fuiter).
+- Une URL `http://` vers un hôte non local déclenche un avertissement.
+- `web_fetch` demande **toujours** confirmation (« Toujours autoriser » n'est pas proposé) : une page piégée pourrait sinon faire ouvrir au modèle une URL contenant vos données. Vérifiez l'URL avant d'accepter. Le filtre d'adresses privées couvre IPv4/IPv6 (y compris `localhost.`, `[::ffff:127.0.0.1]`, CGNAT, multicast), mais pas un nom de domaine public pointant vers une IP privée, ni une redirection vers une adresse privée (la requête part avant le contrôle de l'URL finale ; sa réponse est refusée).
+- L'import d'une configuration ne réutilise un token local que si l'élément importé vise **la même origine** ; il ne peut ni désactiver les confirmations ni pré-autoriser des outils. N'importez que des fichiers de confiance : ils peuvent ajouter des serveurs et modifier le prompt système.
+- Les requêtes authentifiées suivent les redirections HTTP : un serveur configuré pourrait renvoyer vers un tiers ; la norme Fetch prévoit le retrait de `Authorization` lors d'une redirection vers une autre origine, mais pas celui des en-têtes personnalisés (`x-api-key`, en-têtes ajoutés). N'utilisez que des serveurs de confiance.
+
+## Architecture
+
+```
+manifest.json            MV3, sidebar_action, permissions optionnelles
+background.js            bouton de barre d'outils
+lib/llm.js               clients OpenAI-compatible / Anthropic (streaming, tools, modèles, embeddings)
+lib/mcp.js               client MCP (Streamable HTTP + HTTP/SSE)
+lib/tools.js             registre d'outils : MCP, rag_search local, RAG HTTP
+lib/agent.js             boucle LLM ↔ outils, confirmations, annulation
+lib/web.js               recherche web (DuckDuckGo, SearXNG, Brave) et lecture de pages
+lib/chroma.js            import ChromaDB (lecteur SQLite intégré, export JSON)
+lib/rag.js, ragdb.js     découpage, BM25, cosinus, RRF ; stockage IndexedDB
+lib/markdown.js, dom.js  rendu sûr, helpers DOM
+sidebar/                 interface de chat
+options/                 paramètres
+tests/                   125 tests (node:test)
+```
+
+## Développement
+
+Les règles et la méthode de travail (Spec-Driven Development selon Spec Kit, commandes, conventions de commit) pour les humains comme pour les agents de code sont dans [AGENTS.md](AGENTS.md) ; principes : [constitution](.specify/memory/constitution.md) ; spécifications : [specs/](specs/README.md).
+
+```
+npm install
+npm test        # sse, llm, mcp, rag, agent, markdown, sidebar (jsdom), options (jsdom)
+npm run lint    # web-ext lint
+```
+
+Les tests utilisent de faux serveurs HTTP locaux (OpenAI, Anthropic, MCP Streamable/SSE, embeddings, RAG), `fake-indexeddb` et `jsdom` : ils exécutent les vraies pages `sidebar.html` / `options.html`. **Ils ne remplacent pas un essai dans un vrai Firefox** (permissions, rendu CSS, comportement de la barre latérale) : ces points n'ont pas été vérifiés automatiquement.
+
+## Limites connues
+
+- Pas de PDF / Office en entrée RAG ; pas de pièces jointes ni d'images dans le chat.
+- Le streaming s'arrête si la barre latérale ou le popup est fermé pendant une réponse (le popup se ferme dès qu'on clique ailleurs : préférez la barre latérale ou « Ouvrir dans un onglet » pour les réponses longues).
+- La recherche web passe par les outils : le modèle doit supporter l'appel d'outils. Les outils de recherche intégrés des fournisseurs (OpenAI, Anthropic) ne sont pas utilisés.
+- MCP : outils uniquement (pas de ressources, prompts ni sampling).
+- Les recherches RAG chargent la collection en mémoire : prévu pour quelques milliers d'extraits, pas pour des corpus massifs.
+- Firefox pour Android : le chat s'ouvre dans un onglet (non testé).
+
+---
+
+Code, tests et documentation réalisés avec l'assistance de Claude (Anthropic), via Claude Code. Modèles configurés au fil du projet : Claude Sonnet 5.5 (`claude-sonnet-5-5`) puis Claude Opus 5.5 (`claude-opus-5-5`).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>  
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

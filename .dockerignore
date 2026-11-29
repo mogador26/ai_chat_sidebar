@@ -1,0 +1,12 @@
+# Contexte de build : uniquement ce qui sert à tester et empaqueter l'extension
+.git
+.gitignore
+node_modules
+dist
+web-ext-artifacts
+specs
+.specify
+*.log
+.DS_Store
+Dockerfile
+.dockerignore

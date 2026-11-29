@@ -1,0 +1,130 @@
+# AGENTS.md
+
+Instructions pour tout agent de développement (assistant IA de code, quel qu'il soit) et pour les humains qui travaillent sur ce dépôt. Ce fichier ne dépend d'aucun outil particulier : il décrit le projet, les commandes, les règles et la méthode **Spec-Driven Development** ([GitHub Spec Kit](https://github.com/github/spec-kit)) à suivre.
+
+> Si votre agent ne lit pas `AGENTS.md` automatiquement, indiquez-lui de lire ce fichier avant toute tâche (ou créez le fichier d'instructions propre à votre outil avec pour seul contenu un renvoi vers `AGENTS.md`). Ne dupliquez pas les règles ailleurs.
+
+---
+
+## 1. Le projet
+
+**AI Chat Sidebar** : extension Firefox (Manifest V3) de chat avec des LLM (API compatibles OpenAI et Anthropic), outils MCP, RAG local (dont import ChromaDB), recherche web, indicateur énergie / CO₂, envoi par e-mail via la messagerie de l'utilisateur, clés API chiffrées.
+
+- **Langue** : interface, messages d'erreur, documentation et specs **en français**.
+- **Pas d'étape de build** : modules ES natifs, aucune dépendance d'exécution ; le dossier est chargeable tel quel dans Firefox.
+- **Cibles** : Firefox ≥ 140 (bureau), Firefox Android ≥ 142 (mode onglet, non testé).
+
+### Arborescence
+
+```
+manifest.json, background.js     extension (MV3, event page)
+lib/                             modules partagés (llm, mcp, rag, ragdb, chroma, tools, agent, web, energy, mail, vault, storage, markdown, dom, util…)
+sidebar/                         interface de chat (barre latérale, popup, onglet)
+options/                         page de paramètres
+tests/                           tests node:test (+ fixtures/)
+.specify/memory/constitution.md  principes non négociables du projet
+.specify/templates/              modèles spec / plan / tasks / checklist
+.specify/scripts/bash/           script de création d'une feature
+specs/NNN-nom/                   une feature = un dossier (spec.md, plan.md, tasks.md…)
+README.md, INSTALL.md            documentation utilisateur
+.github/workflows/ci.yml         CI + release-please ; .gitlab-ci.yml : variante GitLab
+```
+
+---
+
+## 2. Commandes
+
+| Action | Commande |
+|---|---|
+| Installer les dépendances (outillage de test uniquement) | `npm ci --ignore-scripts` |
+| Tests (doivent tous passer) | `npm test` |
+| Analyse de l'extension (0 erreur, 0 avertissement) | `npm run lint` |
+| Paquet `dist/ai_chat_sidebar-X.Y.Z.zip` (copie en `.xpi` pour Firefox) | `npm run build` |
+| Lancer un Firefox de test avec l'extension | `npm start` |
+| Tests + lint + paquets dans Docker | `docker build --output type=local,dest=dist .` |
+
+Aucune tâche n'est terminée tant que `npm test` **et** `npm run lint` ne passent pas.
+
+---
+
+## 3. Règles de code
+
+Les règles complètes et prioritaires sont dans [`.specify/memory/constitution.md`](.specify/memory/constitution.md). Résumé opérationnel :
+
+1. **Jamais de HTML dynamique** : pas de `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`. Construire le DOM avec `el()` / `textContent` (`lib/dom.js`). Liens limités à `http(s)` et `mailto`.
+2. **Données non fiables** : réponses du modèle, résultats d'outils, pages web, documents importés. Aucun outil piloté par le modèle ne s'exécute sans confirmation par défaut ; les outils pouvant exfiltrer des données (ex. `web_fetch`) n'ont jamais d'autorisation permanente.
+3. **Secrets** : toute clé passe par `lib/storage.js`, qui la chiffre (`lib/vault.js`). Ne jamais journaliser, exporter par défaut ni afficher en clair sans action explicite de l'utilisateur.
+4. **Permissions** : aucune permission d'hôte à l'installation ; `permissions.request` appelé **de façon synchrone** dans le gestionnaire de clic, avant tout `await`.
+5. **Pas de serveur propre ni de télémétrie** : seules les URLs configurées ou approuvées par l'utilisateur sont contactées.
+6. **Erreurs actionnables** en français (quoi vérifier), jamais une exception brute.
+7. **Simplicité** : pas de bundler, pas de nouvelle dépendance d'exécution sans justification dans `plan.md` (section « Suivi de complexité »).
+8. **Tests** : `node:test`, pages réelles chargées dans `jsdom`, faux serveurs HTTP locaux (`tests/helpers.js`), `fake-indexeddb`. Tout bug corrigé reçoit un test de non-régression.
+
+---
+
+## 4. Méthode : Spec-Driven Development
+
+Toute évolution fonctionnelle suit les phases de Spec Kit. La spécification est la source de vérité ; le code en découle. Chaque phase produit un fichier versionné, relu avant de passer à la suivante.
+
+| # | Phase | Produit | Contenu attendu |
+|---|---|---|---|
+| 0 | **Constitution** | `.specify/memory/constitution.md` | principes non négociables ; modifiée rarement, avec incrément de version |
+| 1 | **Specify** | `specs/NNN-nom/spec.md` | **quoi et pourquoi**, sans technologie : user stories priorisées (P1, P2…) testables indépendamment, scénarios *Étant donné / Quand / Alors*, cas limites, exigences `FR-xxx` (MUST/SHOULD), entités, critères de réussite `SC-xxx` mesurables |
+| 2 | **Clarify** | `spec.md` (section « Clarifications ») | lever les ambiguïtés marquées `[À CLARIFIER : question]` (5 questions au plus), réponses consignées dans la spec |
+| 3 | **Plan** | `plan.md` (+ `research.md`, `data-model.md`, `contracts/`, `quickstart.md` si utiles) | **comment** : contexte technique, vérification de la constitution principe par principe, structure des fichiers, décisions et alternatives écartées, suivi de complexité |
+| 4 | **Checklist** *(facultatif)* | `checklists/*.md` | « tests unitaires » de la qualité des exigences ; cochés par un relecteur, jamais par l'agent qui implémente |
+| 5 | **Tasks** | `tasks.md` | tâches `- [ ] T001 [P] [US1] Description (fichier)` : Setup → Fondations → une phase par user story (ordre de priorité) → Finition ; `[P]` = parallélisable ; **test avant implémentation** ; dépendances explicites |
+| 6 | **Analyze** | rapport (aucune modification) | cohérence spec ↔ plan ↔ tasks ↔ constitution ; corriger à la source puis relancer jusqu'à zéro écart |
+| 7 | **Implement** | code + tests | exécuter `tasks.md` dans l'ordre, cocher chaque tâche une fois ses tests verts |
+| 8 | **Converge** | section « Convergence » de `tasks.md` | comparer le code livré à spec/plan/tasks ; ajouter les tâches manquantes, ré-implémenter, jusqu'à convergence |
+
+### Mode opératoire (identique quel que soit l'agent)
+
+1. **Créer la feature** :
+   ```bash
+   .specify/scripts/bash/create-new-feature.sh "Titre court de la fonctionnalité"
+   ```
+   → crée `specs/NNN-titre-court/` à partir de `.specify/templates/` (et la branche `NNN-titre-court` si le dépôt est un dépôt git propre). Numérotation : 3 chiffres, à la suite du dernier dossier de `specs/`.
+2. Rédiger `spec.md` (phase 1) **sans** nom de bibliothèque, d'API ou de fichier. Marquer chaque incertitude `[À CLARIFIER : …]` plutôt que deviner.
+3. Clarifier (phase 2) avec le demandeur ; aucune spec ne passe au plan avec un `[À CLARIFIER]` ouvert, sauf choix explicite consigné.
+4. Écrire `plan.md` (phase 3) ; tout écart à la constitution va dans « Suivi de complexité » avec sa justification.
+5. Écrire `tasks.md` (phase 5), puis faire l'analyse de cohérence (phase 6).
+6. Implémenter (phase 7) : pour chaque tâche, test qui échoue → code → test vert → `npm test` + `npm run lint`.
+7. Converger (phase 8), puis mettre à jour `README.md` / `INSTALL.md` si le comportement visible change, et l'index [`specs/README.md`](specs/README.md).
+
+Les outils qui intègrent Spec Kit exposent ces phases sous forme de commandes (`speckit.specify`, `speckit.plan`…, dont la syntaxe d'appel varie selon l'outil). Elles sont **facultatives** : le mode opératoire ci-dessus, les modèles de `.specify/templates/` et ce fichier suffisent.
+
+### Tailles de changement
+
+| Changement | Démarche minimale |
+|---|---|
+| Nouvelle fonctionnalité ou comportement visible modifié | phases 1 → 8, nouveau dossier `specs/NNN-…` |
+| Évolution d'une fonctionnalité existante | mettre à jour sa `spec.md` (nouvelle user story / exigence), puis `plan.md` et `tasks.md` du même dossier |
+| Correction de bug | test de non-régression + correctif ; tâche ajoutée (cochée) dans le `tasks.md` de la feature concernée |
+| Documentation, outillage, refactorisation sans effet visible | pas de spec ; tests et lint verts |
+
+---
+
+## 5. Commits, versions et livraison
+
+- **Messages de commit** au format [Conventional Commits](https://www.conventionalcommits.org/fr/) — ils pilotent `release-please` :
+  `feat: …` (version mineure), `fix: …` (corrective), `feat!: …` ou pied `BREAKING CHANGE:` (majeure), `docs:`, `test:`, `chore:`, `refactor:`, `ci:` (pas de version). Portée facultative : `feat(rag): …`.
+- **Ne jamais modifier la version à la main** (`manifest.json`, `package.json`, `package-lock.json`, `.release-please-manifest.json`) : la Release PR de release-please met à jour les quatre ensemble (`manifest.json` via `extra-files` de `release-please-config.json`), la CI refuse des versions différentes, et le job `publish` versionne le plugin d'après le tag `vX.Y.Z`.
+- Ne pas committer `node_modules/`, `dist/`, `web-ext-artifacts/`, ni aucun secret (clés AMO, tokens).
+- Le paquet de l'extension ne doit contenir aucun fichier de développement (tests, specs, `.specify`, CI, `package*.json`, ce fichier) : la CI le vérifie.
+
+### Avant de proposer une modification
+
+- [ ] Spec, plan et tasks à jour pour tout changement visible (section 4)
+- [ ] Tests ajoutés ou adaptés ; `npm test` vert
+- [ ] `npm run lint` : 0 erreur, 0 avertissement
+- [ ] Aucun HTML dynamique ni secret journalisé (recherche de `innerHTML`, `eval`, `console.`)
+- [ ] Textes d'interface en français ; README / INSTALL mis à jour si besoin
+- [ ] Message de commit conventionnel
+
+---
+
+## 6. Limites connues à garder en tête
+
+- Rien n'est testé automatiquement dans un vrai Firefox (invites de permission, rendu, stockage de clés, Android) : le signaler dans `tasks.md` comme « non vérifié automatiquement ».
+- L'identifiant `browser_specific_settings.gecko.id` (`ai-chat-sidebar@example.com`) est un exemple à remplacer avant toute signature.

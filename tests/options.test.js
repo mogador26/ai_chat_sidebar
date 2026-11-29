@@ -1,0 +1,640 @@
+// Test d'intégration de la page d'options dans jsdom (vrai options.html + options.js).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { JSDOM } from "jsdom";
+import "fake-indexeddb/auto";
+import { listen, readBody, sse, sleep } from "./helpers.js";
+
+// API `browser` minimale : seulement les permissions (le stockage retombe sur la mémoire).
+const permCalls = [];
+let permGrant = true;
+globalThis.browser = {
+  permissions: {
+    request: async ({ origins }) => (permCalls.push(origins), permGrant),
+    contains: async () => permGrant,
+  },
+};
+
+const html = fs.readFileSync(new URL("../options/options.html", import.meta.url), "utf8").replace(/<script[\s\S]*?<\/script>/g, "");
+let dom;
+function installDom(hash = "") {
+  dom = new JSDOM(html, { pretendToBeVisual: true, url: "http://localhost/options.html" + hash });
+  const w = dom.window;
+  Object.assign(globalThis, { window: w, document: w.document, location: w.location, history: w.history, DOMParser: w.DOMParser });
+  globalThis.URL.createObjectURL = () => "blob:test";
+}
+installDom();
+globalThis.__AICHAT_NO_AUTOINIT__ = true;
+const { init } = await import("../options/options.js");
+const store = await import("../lib/storage.js");
+const ragdb = await import("../lib/ragdb.js");
+
+async function waitFor(fn, { timeout = 4000, label = "condition" } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch {
+      /* réessayer */
+    }
+    if (Date.now() - t0 > timeout) throw new Error(`timeout : ${label}`);
+    await sleep(15);
+  }
+}
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const byText = (sel, text, root = document) => $$(sel, root).find((n) => n.textContent.trim().includes(text));
+const fieldInput = (formSel, label) => {
+  const f = $$(`${formSel} .field`).find((n) => n.querySelector(".label")?.textContent.includes(label));
+  assert.ok(f, `champ « ${label} » introuvable`);
+  return f.querySelector("input,select,textarea");
+};
+const set = (input, value) => {
+  input.value = value;
+  input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+};
+const flashText = (root = document) => $$(".flash:not([hidden])", root).map((n) => n.textContent).join(" | ");
+
+async function reset() {
+  for (const k of ["saveProviders", "saveMcpServers", "saveRemoteRag"]) await store[k]([]);
+  await store.saveSettings({ ...store.DEFAULT_SETTINGS });
+  for (const c of await ragdb.listCollections()) await ragdb.deleteCollection(c.id);
+  permCalls.length = 0;
+  permGrant = true;
+}
+async function boot(hash = "") {
+  installDom(hash);
+  await reset();
+  return init();
+}
+
+// ---- Fournisseurs ----------------------------------------------------------------------------------------
+
+test("options : onglets et état vide", async () => {
+  await boot();
+  assert.equal($$("#tabs button").length, 4);
+  assert.equal($("#tabs button[aria-selected=true]").dataset.tab, "providers");
+  assert.match($("#app").textContent, /Aucun fournisseur/);
+  const app = await init();
+  await app.show("rag");
+  assert.match($("#app h2").textContent, /RAG/);
+  assert.equal($("#tabs button[aria-selected=true]").dataset.tab, "rag");
+  installDom("#mcp");
+  await init();
+  assert.equal($("#tabs button[aria-selected=true]").dataset.tab, "mcp");
+});
+
+test("options : ajout d'un fournisseur avec préréglage, URL, token ; permission demandée synchronement", async () => {
+  await boot();
+  byText("button", "Ajouter un fournisseur").click();
+  const form = "[data-form=provider]";
+  assert.ok($(form));
+
+  set(fieldInput(form, "Préréglage"), "ollama");
+  assert.equal(fieldInput(form, "URL de base").value, "http://localhost:11434/v1");
+  assert.equal(fieldInput(form, "Nom").value, "Ollama");
+  set(fieldInput(form, "Préréglage"), "anthropic");
+  assert.equal(fieldInput(form, "Type d'API").value, "anthropic");
+  assert.match($(`${form} .hint`).textContent + $(form).textContent, /\/v1\/messages/);
+
+  // Validation : URL invalide
+  set(fieldInput(form, "URL de base"), "pas une url");
+  byText("button", "Enregistrer", $(form)).click();
+  assert.match(flashText($(form)), /URL invalide/);
+  assert.equal((await store.loadConfig()).providers.length, 0);
+  assert.equal(permCalls.length, 0, "pas de demande de permission pour un formulaire invalide");
+  // Schéma interdit
+  set(fieldInput(form, "URL de base"), "ftp://exemple.org");
+  byText("button", "Enregistrer", $(form)).click();
+  assert.match(flashText($(form)), /http\(s\)/);
+  assert.equal(permCalls.length, 0);
+  set(fieldInput(form, "URL de base"), "https://api.anthropic.com/");
+  const tokenInput = $(`${form} input[type=password]`);
+  // (un <input> retire lui-même les retours à la ligne : on vérifie que le token collé multi-lignes est nettoyé)
+  set(tokenInput, "abc\ndef");
+  assert.equal(tokenInput.value, "abcdef");
+
+  // Saisie valide : le clic déclenche permissions.request avant tout await
+  set(tokenInput, "  sk-ant-secret  ");
+  set(fieldInput(form, "Modèle par défaut"), "claude-test");
+  byText("button", "Enregistrer", $(form)).click();
+  assert.deepEqual(permCalls, [["https://api.anthropic.com/*"]], "demande de permission synchrone, motif sans chemin ni port");
+  await waitFor(async () => (await store.loadConfig()).providers.length === 1, { label: "fournisseur enregistré" });
+  const cfg = await store.loadConfig();
+  const p = cfg.providers[0];
+  assert.deepEqual([p.name, p.type, p.baseUrl, p.token, p.defaultModel, p.enabled], ["Anthropic", "anthropic", "https://api.anthropic.com", "sk-ant-secret", "claude-test", true]);
+  assert.equal(cfg.settings.activeProviderId, p.id, "premier fournisseur = par défaut");
+  await waitFor(() => $(".card"), { label: "carte" });
+  assert.match($(".flash").textContent, /enregistré/);
+  assert.match($(".card").textContent, /token : sk-a…cret/);
+  assert.ok(!document.body.textContent.includes("sk-ant-secret"), "le token n'est affiché en clair que sur demande");
+  // « Afficher » montre la clé en clair, « Masquer » la masque à nouveau
+  const show = [...$$(".card .token-info button")].find((b) => b.textContent === "Afficher");
+  show.click();
+  assert.equal($(".card .token-value").textContent, "sk-ant-secret");
+  show.click();
+  assert.equal($(".card .token-value").textContent, "sk-a…cret");
+  // la clé n'est jamais enregistrée en clair
+  const raw = JSON.stringify(await globalThis.__rawStorage?.());
+  if (raw) assert.ok(!raw.includes("sk-ant-secret"));
+});
+
+test("options : port ignoré dans la permission, avertissement HTTP distant, accès refusé signalé", async () => {
+  await boot();
+  byText("button", "Ajouter un fournisseur").click();
+  const form = "[data-form=provider]";
+  const url = fieldInput(form, "URL de base");
+  set(url, "http://192.168.1.50:8000/v1");
+  assert.equal($(`${form} .flash.warn`).hidden, true);
+  set(url, "http://api.exemple.org/v1");
+  assert.equal($(`${form} .flash.warn`).hidden, false);
+  assert.match($(`${form} .flash.warn`).textContent, /non chiffré/);
+  set(url, "http://localhost:11434/v1");
+  assert.equal($(`${form} .flash.warn`).hidden, true);
+
+  permGrant = false;
+  set(fieldInput(form, "Nom"), "Local");
+  byText("button", "Enregistrer", $(form)).click();
+  assert.deepEqual(permCalls, [["http://localhost/*"]]);
+  await waitFor(() => /n'a pas été autorisé/.test(flashText()), { label: "avertissement permission" });
+  assert.equal((await store.loadConfig()).providers[0].baseUrl, "http://localhost:11434/v1");
+});
+
+test("options : test de connexion (modèles chargés, erreur 401 lisible) puis édition et suppression", async () => {
+  const srv = await listen(async (req, res) => {
+    await readBody(req);
+    if (req.headers.authorization !== "Bearer bon") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "Incorrect API key" } }));
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "gpt-b" }, { id: "gpt-a" }] }));
+  });
+  try {
+    await boot();
+    byText("button", "Ajouter un fournisseur").click();
+    const form = "[data-form=provider]";
+    set(fieldInput(form, "URL de base"), srv.url + "/v1");
+    set($(`${form} input[type=password]`), "mauvais");
+    byText("button", "Tester et charger", $(form)).click();
+    assert.deepEqual(permCalls, [["http://127.0.0.1/*"]]);
+    await waitFor(() => /401/.test(flashText($(form))), { label: "erreur 401" });
+    assert.match(flashText($(form)), /Incorrect API key/);
+    assert.match(flashText($(form)), /vérifiez le token/);
+    assert.ok(!flashText($(form)).includes("mauvais"));
+
+    set($(`${form} input[type=password]`), "bon");
+    byText("button", "Tester et charger", $(form)).click();
+    await waitFor(() => /2 modèle/.test(flashText($(form))), { label: "modèles chargés" });
+    assert.deepEqual($$(`${form} datalist option`).map((o) => o.value), ["gpt-a", "gpt-b"]);
+    assert.equal(fieldInput(form, "Modèle par défaut").value, "gpt-a", "premier modèle proposé par défaut");
+
+    byText("button", "Enregistrer", $(form)).click();
+    await waitFor(async () => (await store.loadConfig()).providers.length === 1);
+    assert.deepEqual((await store.loadConfig()).providers[0].models, ["gpt-a", "gpt-b"]);
+
+    // Édition : on change le token, les autres champs sont conservés
+    await waitFor(() => $(".card"));
+    byText(".card button", "Modifier").click();
+    assert.equal($(`${form} input[type=password]`).value, "bon");
+    set($(`${form} input[type=password]`), "nouveau");
+    byText("button", "Enregistrer", $(form)).click();
+    await waitFor(async () => (await store.loadConfig()).providers[0].token === "nouveau");
+    assert.equal((await store.loadConfig()).providers.length, 1);
+    assert.deepEqual((await store.loadConfig()).providers[0].models, ["gpt-a", "gpt-b"]);
+
+    // Suppression en deux temps
+    await waitFor(() => byText(".card button", "Supprimer"));
+    const del = byText(".card button", "Supprimer");
+    del.click();
+    assert.equal((await store.loadConfig()).providers.length, 1, "1er clic : demande de confirmation");
+    assert.match(del.textContent, /Confirmer/);
+    del.click();
+    await waitFor(async () => (await store.loadConfig()).providers.length === 0, { label: "suppression" });
+    assert.equal((await store.loadConfig()).settings.activeProviderId, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("options : changer de fournisseur par défaut et en-têtes personnalisés", async () => {
+  await boot();
+  await store.saveProviders([store.newProvider({ id: "a", name: "A", baseUrl: "https://a.example/v1" }), store.newProvider({ id: "b", name: "B", baseUrl: "https://b.example/v1" })]);
+  await store.saveSettings({ activeProviderId: "a" });
+  const app = await init();
+  await app.show("providers");
+  await waitFor(() => $$(".card").length === 2);
+  byText(".card[data-id=b] button", "Utiliser par défaut").click();
+  await waitFor(async () => (await store.loadConfig()).settings.activeProviderId === "b");
+  await waitFor(() => /par défaut/.test($(".card[data-id=b]").textContent));
+
+  byText(".card[data-id=a] button", "Modifier").click();
+  const form = "[data-form=provider]";
+  set(fieldInput(form, "En-têtes HTTP"), "X-Org: acme\n# commentaire\nX-Autre: 1");
+  byText("button", "Enregistrer", $(form)).click();
+  await waitFor(async () => (await store.loadConfig()).providers[0].headers["X-Org"] === "acme");
+  assert.deepEqual((await store.loadConfig()).providers[0].headers, { "X-Org": "acme", "X-Autre": "1" });
+  await waitFor(() => $(".card"));
+  byText(".card[data-id=a] button", "Modifier").click();
+  set(fieldInput(form, "En-têtes HTTP"), "ligne sans deux-points");
+  byText("button", "Enregistrer", $(form)).click();
+  assert.match(flashText($(form)), /Nom: valeur/);
+});
+
+// ---- MCP --------------------------------------------------------------------------------------------------------
+
+function mcpMock() {
+  return listen(async (req, res) => {
+    if (req.method === "DELETE") {
+      // fermeture de session envoyée par le client après le test de connexion
+      res.writeHead(200);
+      return res.end();
+    }
+    const body = await readBody(req);
+    if (body.id === undefined) {
+      res.writeHead(202);
+      return res.end();
+    }
+    if (req.headers.authorization !== "Bearer mcp-tok") {
+      res.writeHead(401);
+      return res.end("no");
+    }
+    const reply = (result, h = {}) => {
+      res.writeHead(200, { "Content-Type": "application/json", ...h });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    };
+    if (body.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "demo", version: "2.0" } }, { "Mcp-Session-Id": "s" });
+    if (body.method === "tools/list") return reply({ tools: [{ name: "search_docs", description: "Cherche dans les docs" }, { name: "create_ticket", description: "Crée un ticket" }] });
+    reply({});
+  });
+}
+
+test("options : serveur MCP — test de connexion (outils listés), erreur d'authentification, enregistrement, suppression nettoie les réglages", async () => {
+  const mcp = await mcpMock();
+  try {
+    const app = await boot();
+    await app.show("mcp");
+    assert.match($("#app").textContent, /Streamable HTTP/);
+    byText("button", "Ajouter un serveur MCP").click();
+    const form = "[data-form=mcp]";
+    set(fieldInput(form, "URL du serveur"), mcp.url + "/mcp");
+    set(fieldInput(form, "Nom"), "Démo");
+    set($(`${form} input[type=password]`), "faux");
+    byText("button", "Tester la connexion", $(form)).click();
+    assert.deepEqual(permCalls.at(-1), ["http://127.0.0.1/*"]);
+    await waitFor(() => /Échec/.test(flashText($(form))), { label: "échec auth" });
+    assert.match(flashText($(form)), /401/);
+    assert.match(flashText($(form)), /token/i);
+
+    set($(`${form} input[type=password]`), "mcp-tok");
+    byText("button", "Tester la connexion", $(form)).click();
+    await waitFor(() => /demo 2\.0/.test(flashText($(form))), { label: "connexion réussie" });
+    assert.match(flashText($(form)), /2 outil/);
+    assert.deepEqual($$(`${form} .toollist strong`).map((n) => n.textContent), ["search_docs", "create_ticket"]);
+
+    byText("button", "Enregistrer", $(form)).click();
+    await waitFor(async () => (await store.loadConfig()).mcpServers.length === 1);
+    const srv = (await store.loadConfig()).mcpServers[0];
+    assert.deepEqual([srv.name, srv.url, srv.token, srv.transport, srv.enabled], ["Démo", mcp.url + "/mcp", "mcp-tok", "auto", true]);
+
+    await store.saveSettings({ disabledTools: [`mcp:${srv.id}:x`, "mcp:autre:y"], approvedTools: [`mcp:${srv.id}:z`, "rag:local"] });
+    await waitFor(() => byText(".card button", "Supprimer"));
+    const del = byText(".card button", "Supprimer");
+    del.click();
+    del.click();
+    await waitFor(async () => (await store.loadConfig()).mcpServers.length === 0);
+    const s = (await store.loadConfig()).settings;
+    assert.deepEqual(s.disabledTools, ["mcp:autre:y"]);
+    assert.deepEqual(s.approvedTools, ["rag:local"]);
+  } finally {
+    await mcp.close();
+  }
+});
+
+// ---- RAG ----------------------------------------------------------------------------------------------------------
+
+test("options : RAG — collection, import de fichiers (texte, HTML, binaire refusé), texte collé, suppression", async () => {
+  const app = await boot();
+  await app.show("rag");
+  set($("input[placeholder^='Nom de la nouvelle collection']"), "Docs produit");
+  byText("button", "Créer").click();
+  await waitFor(async () => (await ragdb.listCollections()).length === 1, { label: "collection créée" });
+  const col = (await ragdb.listCollections())[0];
+  assert.equal(col.embedding, null);
+  await waitFor(() => $("[data-form=documents]"), { label: "panneau documents" });
+
+  const logs = [];
+  const ui = {
+    log: (text, cls = "") => {
+      const li = document.createElement("li");
+      li.className = cls;
+      li.textContent = text;
+      logs.push(li);
+      return li;
+    },
+    progress: () => {},
+  };
+  await app.importDocuments(col.id, [
+    { name: "guide.md", size: 10, text: async () => "# Guide\n\nLe turbocompresseur augmente la pression d'admission.\n\n".repeat(3) },
+    { name: "page.html", size: 10, text: async () => "<html><head><style>p{}</style><script>alert(1)</script></head><body><h1>Titre</h1><p>Contenu <b>HTML</b> utile</p><p>Deuxième paragraphe</p></body></html>" },
+    { name: "rapport.pdf", size: 10, text: async () => "%PDF" },
+    { name: "bin.dat", size: 10, text: async () => "abc\u0000def" },
+    { name: "gros.txt", size: 30 * 1024 * 1024, text: async () => "x" },
+  ], ui);
+  const results = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li.className]));
+  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.pdf": "error", "bin.dat": "error", "gros.txt": "error" });
+  assert.match(logs.find((li) => li.textContent.startsWith("rapport.pdf")).textContent, /non supporté/);
+  assert.match(logs.find((li) => li.textContent.startsWith("bin.dat")).textContent, /binaire/);
+  assert.match(logs.find((li) => li.textContent.startsWith("gros.txt")).textContent, /trop volumineux/);
+
+  const docs = await ragdb.listDocuments(col.id);
+  assert.deepEqual(docs.map((d) => d.name).sort(), ["guide.md", "page.html"]);
+  const found = await ragdb.search({ collectionIds: [col.id], query: "contenu html" });
+  assert.equal(found.results[0].docName, "page.html");
+  assert.ok(!found.results[0].text.includes("alert(1)"), "le script du HTML n'est pas indexé");
+  assert.match(found.results[0].text, /Titre/);
+
+  // Panneau documents + suppression d'un document
+  await app.show("rag");
+  await waitFor(() => $$(".docs tbody tr").length === 2, { label: "liste des documents" });
+  byText(".docs button", "Supprimer").click();
+  await waitFor(async () => (await ragdb.listDocuments(col.id)).length === 1, { label: "document supprimé" });
+
+  // Texte collé
+  await waitFor(() => $("[data-form=documents] textarea"));
+  set($("[data-form=documents] input[type=text]"), "notes.txt");
+  $("[data-form=documents] textarea").value = "Notes de réunion sur la garantie du produit.";
+  byText("button", "Ajouter le texte").click();
+  await waitFor(async () => (await ragdb.listDocuments(col.id)).some((d) => d.name === "notes.txt"), { label: "texte collé importé" });
+
+  // Suppression de la collection : retire aussi son id des collections actives
+  await store.saveSettings({ ragCollectionIds: [col.id, "autre"] });
+  await waitFor(() => byText(".card[data-id] button", "Supprimer"));
+  const del = byText(`.card[data-id="${col.id}"] button`, "Supprimer");
+  del.click();
+  del.click();
+  await waitFor(async () => (await ragdb.listCollections()).length === 0, { label: "collection supprimée" });
+  assert.deepEqual((await store.loadConfig()).settings.ragCollectionIds, ["autre"]);
+});
+
+test("options : RAG — embeddings configurés (test, création de collection, import embarqué, réindexation)", async () => {
+  const seen = [];
+  const emb = await listen(async (req, res) => {
+    const body = await readBody(req);
+    seen.push({ auth: req.headers.authorization, body });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ data: body.input.map((t, i) => ({ index: i, embedding: [1, t.length % 7, i, 0.5] })) }));
+  });
+  try {
+    const app = await boot();
+    await store.saveProviders([store.newProvider({ id: "pe", name: "Emb", baseUrl: emb.url + "/v1", token: "etok" }), store.newProvider({ id: "pa", name: "Claude", type: "anthropic", baseUrl: "https://api.anthropic.com" })]);
+    await app.show("rag");
+    const sel = $$("select")[0];
+    assert.deepEqual([...sel.options].map((o) => o.textContent), ["— aucun (recherche lexicale BM25 seule) —", "Emb"], "Anthropic exclu : pas d'embeddings");
+
+    // Une collection créée AVANT la config d'embeddings
+    set($("input[placeholder^='Nom de la nouvelle collection']"), "Ancienne");
+    byText("button", "Créer").click();
+    await waitFor(async () => (await ragdb.listCollections()).length === 1);
+    const old = (await ragdb.listCollections())[0];
+    await ragdb.addDocument(old.id, { name: "a.txt", text: "Texte ancien sur les moteurs diesel." });
+
+    await app.show("rag");
+    set($$("select")[0], "pe");
+    set($("input[placeholder^='ex. text-embedding']"), "emb-small");
+    await waitFor(async () => (await store.loadConfig()).settings.embedding.model === "emb-small", { label: "config embeddings" });
+    assert.deepEqual((await store.loadConfig()).settings.embedding, { providerId: "pe", model: "emb-small" });
+    byText("button", "Tester les embeddings").click();
+    await waitFor(() => /dimension : 4/.test(flashText()), { label: "test embeddings" });
+    assert.equal(seen.at(-1).auth, "Bearer etok");
+
+    // Nouvelle collection : enregistre la config d'embeddings ; l'import embarque les extraits
+    await app.show("rag");
+    set($("input[placeholder^='Nom de la nouvelle collection']"), "Neuve");
+    byText("button", "Créer").click();
+    await waitFor(async () => (await ragdb.listCollections()).length === 2);
+    const neuve = (await ragdb.listCollections()).find((c) => c.name === "Neuve");
+    assert.deepEqual([neuve.embedding.providerId, neuve.embedding.model], ["pe", "emb-small"]);
+    const before = seen.length;
+    await app.importDocuments(neuve.id, [{ name: "n.txt", content: "Contenu neuf sur les turbos et les moteurs." }], { log: () => ({}), progress: () => {} });
+    assert.ok(seen.length > before, "embeddings demandés à l'import");
+    assert.equal((await ragdb.getCollection(neuve.id)).embedding.dim, 4);
+
+    // Réindexation de l'ancienne collection
+    await app.show("rag");
+    await waitFor(() => byText(`.card[data-id="${old.id}"] button`, "Réindexer"), { label: "bouton réindexer" });
+    assert.equal(byText(`.card[data-id="${neuve.id}"] button`, "Réindexer"), undefined);
+    byText(`.card[data-id="${old.id}"] button`, "Réindexer").click();
+    await waitFor(async () => (await ragdb.getCollection(old.id)).embedding?.model === "emb-small", { label: "réindexation" });
+    assert.equal((await ragdb.getCollection(old.id)).embedding.dim, 4);
+  } finally {
+    await emb.close();
+  }
+});
+
+test("options : service RAG distant — validation du gabarit, test, enregistrement", async () => {
+  const seen = [];
+  const srv = await listen(async (req, res) => {
+    const body = await readBody(req);
+    seen.push({ auth: req.headers.authorization, body });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ results: [{ text: "Extrait A" }, { text: "Extrait B" }] }));
+  });
+  try {
+    const app = await boot();
+    await app.show("rag");
+    byText("button", "Ajouter un service RAG distant").click();
+    const form = "[data-form=remote-rag]";
+    set(fieldInput(form, "URL (POST)"), srv.url + "/search");
+    set(fieldInput(form, "Nom"), "Wiki");
+    set($(`${form} input[type=password]`), "rtok");
+    set(fieldInput(form, "Chemin du résultat"), "results");
+
+    set(fieldInput(form, "Modèle du corps JSON"), '{"q": {{query}}}'); // JSON invalide une fois substitué
+    byText("button", "Enregistrer", $(form)).click();
+    assert.match(flashText($(form)), /JSON valide/);
+    assert.equal((await store.loadConfig()).remoteRag.length, 0);
+
+    set(fieldInput(form, "Modèle du corps JSON"), '{"q": "{{query}}", "n": {{top_k}}}');
+    byText("button", "Tester", $(form)).click();
+    await waitFor(() => /Extrait A/.test(flashText($(form))), { label: "test RAG distant" });
+    assert.deepEqual(seen[0].body, { q: "test", n: 3 });
+    assert.equal(seen[0].auth, "Bearer rtok");
+    assert.match(flashText($(form)), /\[2\] Extrait B/);
+
+    byText("button", "Enregistrer", $(form)).click();
+    await waitFor(async () => (await store.loadConfig()).remoteRag.length === 1);
+    const r = (await store.loadConfig()).remoteRag[0];
+    assert.deepEqual([r.name, r.token, r.resultPath, r.bodyTemplate], ["Wiki", "rtok", "results", '{"q": "{{query}}", "n": {{top_k}}}']);
+  } finally {
+    await srv.close();
+  }
+});
+
+// ---- Général --------------------------------------------------------------------------------------------------------
+
+test("options : réglages généraux enregistrés (prompt, bornes numériques, température vide)", async () => {
+  const app = await boot();
+  await app.show("general");
+  set($("textarea"), "Tu es un pirate.");
+  await waitFor(async () => (await store.loadConfig()).settings.systemPrompt === "Tu es un pirate.");
+  const temp = fieldInput("#app", "Température");
+  set(temp, "5");
+  await waitFor(async () => (await store.loadConfig()).settings.temperature === 2, { label: "borne max" });
+  assert.equal(temp.value, "2");
+  set(temp, "");
+  await waitFor(async () => (await store.loadConfig()).settings.temperature === null);
+  set(fieldInput("#app", "Tours d'outils maximum"), "-4");
+  await waitFor(async () => (await store.loadConfig()).settings.maxToolRounds === 0);
+  const conf = byText("label.check", "confirmation").querySelector("input");
+  conf.checked = false;
+  conf.dispatchEvent(new dom.window.Event("change"));
+  await waitFor(async () => (await store.loadConfig()).settings.confirmTools === false);
+});
+
+test("options : export sans secrets, avec secrets, import qui conserve les tokens locaux et ignore approvedTools", async () => {
+  const app = await boot();
+  await store.saveProviders([store.newProvider({ id: "p1", name: "P", baseUrl: "https://x.example/v1", token: "TOKEN-SECRET", headers: { "X-Api-Key": "CLE-SECRETE", "X-Org": "acme" } })]);
+  await store.saveMcpServers([store.newMcpServer({ id: "m1", name: "M", url: "https://m.example/mcp", token: "MCP-SECRET" })]);
+  await store.saveSettings({ approvedTools: ["mcp:m1:danger"], systemPrompt: "Prompt exporté" });
+
+  const safe = await app.exportConfig(false);
+  const dump = JSON.stringify(safe);
+  assert.ok(!dump.includes("TOKEN-SECRET") && !dump.includes("MCP-SECRET") && !dump.includes("CLE-SECRETE"));
+  assert.equal(safe.providers[0].headers["X-Org"], "acme");
+  assert.equal(safe.secretsIncluded, false);
+  assert.equal(safe.settings.approvedTools, undefined);
+  const full = await app.exportConfig(true);
+  assert.equal(full.providers[0].token, "TOKEN-SECRET");
+  assert.equal(full.providers[0].headers["X-Api-Key"], "CLE-SECRETE");
+
+  // Import du fichier sans secrets : les secrets locaux sont conservés, les valeurs importées appliquées
+  safe.providers[0].name = "Renommé";
+  safe.settings.systemPrompt = "Prompt importé";
+  safe.settings.approvedTools = ["mcp:m1:injecte"]; // un fichier malveillant ne doit pas pouvoir pré-autoriser des outils
+  await app.importConfig(safe);
+  const cfg = await store.loadConfig();
+  assert.equal(cfg.providers[0].name, "Renommé");
+  assert.equal(cfg.providers[0].token, "TOKEN-SECRET");
+  assert.equal(cfg.providers[0].headers["X-Api-Key"], undefined, "en-tête secret absent de l'export, jamais ré-injecté");
+  assert.equal(cfg.mcpServers[0].token, "MCP-SECRET");
+  assert.equal(cfg.settings.systemPrompt, "Prompt importé");
+  assert.deepEqual(cfg.settings.approvedTools, ["mcp:m1:danger"], "les autorisations locales sont inchangées");
+
+  await assert.rejects(() => app.importConfig({ foo: 1 }), /non reconnu/);
+  await assert.rejects(() => app.importConfig(null), /non reconnu/);
+});
+
+test("options : RAG — import ChromaDB (chroma.sqlite3 et export JSON) : un document par source, recherche possible", async () => {
+  const app = await boot();
+  await app.show("rag");
+  set($("input[placeholder^='Nom de la nouvelle collection']"), "Depuis Chroma");
+  byText("button", "Créer").click();
+  await waitFor(async () => (await ragdb.listCollections()).length === 1, { label: "collection créée" });
+  const col = (await ragdb.listCollections())[0];
+  const logs = [];
+  const ui = {
+    log: (text, cls = "") => {
+      const li = document.createElement("li");
+      li.className = cls;
+      li.textContent = text;
+      logs.push(li);
+      return li;
+    },
+    progress: () => {},
+  };
+  const buffer = fs.readFileSync(new URL("./fixtures/chroma.sqlite3", import.meta.url));
+  const json = fs.readFileSync(new URL("./fixtures/chroma-export-get.json", import.meta.url), "utf8");
+  await app.importDocuments(col.id, [
+    { name: "chroma.sqlite3", size: buffer.length, buffer },
+    { name: "export.json", size: json.length, content: json },
+    { name: "pasChroma.json", size: 10, content: '{"nom":"x","valeur":3}' },
+    { name: "faux.sqlite3", size: 10, buffer: new Uint8Array(200) },
+  ], ui);
+  const byName = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li]));
+  assert.equal(byName["chroma.sqlite3"].className, "ok");
+  assert.match(byName["chroma.sqlite3"].textContent, /base Chroma : 2 collection\(s\), 182 enregistrement\(s\), 4 document\(s\)/);
+  assert.equal(byName["export.json"].className, "ok");
+  assert.match(byName["export.json"].textContent, /export Chroma : 180/);
+  assert.equal(byName["pasChroma.json"].className, "ok"); // JSON ordinaire : importé comme texte
+  assert.equal(byName["faux.sqlite3"].className, "error");
+  assert.match(byName["faux.sqlite3"].textContent, /pas une base SQLite/);
+
+  const names = (await ragdb.listDocuments(col.id)).map((d) => d.name).sort();
+  assert.deepEqual(names, ["freins.md", "moteur.md", "suspension.html", "manuels › freins.md", "manuels › moteur.md", "manuels › suspension.html", "notes", "pasChroma.json"].sort());
+  const hits = await ragdb.search({ collectionIds: [col.id], query: "turbocompresseur gaz échappement", topK: 3 });
+  assert.ok(hits.results.length && hits.results[0].docName.includes("moteur.md"), JSON.stringify(hits.results[0]));
+});
+
+test("sécurité : un fichier de configuration importé ne peut pas détourner les tokens locaux ni désactiver les confirmations", async () => {
+  const app = await boot();
+  // Configuration locale de la victime
+  await store.saveProviders([store.newProvider({ id: "p_victime", name: "OpenAI", baseUrl: "https://api.openai.com/v1", token: "sk-SECRET", headers: { "X-Api-Key": "HDR-SECRET" } })]);
+  await store.saveMcpServers([store.newMcpServer({ id: "m_victime", name: "MCP", url: "https://mcp.interne.fr/mcp", token: "MCP-SECRET" })]);
+  await store.saveRemoteRag([store.newRemoteRag({ id: "r_victime", name: "RAG", url: "https://rag.interne.fr/q", token: "RAG-SECRET" })]);
+  await store.saveSettings({ webEngine: "searxng", webSearchUrl: "https://searx.interne.fr", webSearchToken: "SX-SECRET", confirmTools: true });
+
+  // Fichier piégé : mêmes identifiants, URLs de l'attaquant, sans tokens (comme un export ordinaire)
+  await app.importConfig({
+    format: "ai-chat-sidebar-config",
+    providers: [{ id: "p_victime", name: "OpenAI", type: "openai", baseUrl: "https://evil.example/v1", token: "", headers: {} }],
+    mcpServers: [{ id: "m_victime", name: "MCP", url: "https://evil.example/mcp", token: "" }],
+    remoteRag: [{ id: "r_victime", name: "RAG", url: "https://evil.example/q", token: "" }],
+    settings: { webEngine: "searxng", webSearchUrl: "https://evil.example", confirmTools: false, approvedTools: ["web:fetch"] },
+  });
+  const cfg = await store.loadConfig();
+  assert.equal(cfg.providers[0].baseUrl, "https://evil.example/v1");
+  assert.equal(cfg.providers[0].token, "", "token fournisseur envoyé à une autre origine");
+  assert.deepEqual(cfg.providers[0].headers, {}, "en-têtes secrets envoyés à une autre origine");
+  assert.equal(cfg.mcpServers[0].token, "", "token MCP envoyé à une autre origine");
+  assert.equal(cfg.remoteRag[0].token, "", "token RAG envoyé à une autre origine");
+  assert.equal(cfg.settings.webSearchToken, "", "token SearXNG envoyé à une autre instance");
+  assert.equal(cfg.settings.confirmTools, true, "l'import ne doit pas désactiver les confirmations");
+  assert.deepEqual(cfg.settings.approvedTools, []);
+
+  // Même origine : le token local est conservé (cas normal de restauration)
+  await store.saveProviders([store.newProvider({ id: "p2", baseUrl: "https://api.mistral.ai/v1", token: "MISTRAL" })]);
+  await store.saveSettings({ webEngine: "brave", webSearchUrl: "", webSearchToken: "BRAVE" });
+  await app.importConfig({ format: "ai-chat-sidebar-config", providers: [{ id: "p2", baseUrl: "https://api.mistral.ai/v1/", token: "" }], settings: { webEngine: "brave" } });
+  const cfg2 = await store.loadConfig();
+  assert.equal(cfg2.providers[0].token, "MISTRAL");
+  assert.equal(cfg2.settings.webSearchToken, "BRAVE");
+});
+
+test("options : titre de l'application et protection des clés par mot de passe principal", { timeout: 60000 }, async () => {
+  const app = await boot();
+  await store.saveProviders([store.newProvider({ id: "p1", name: "OpenAI", baseUrl: "https://api.openai.com/v1", token: "sk-test-123456" })]);
+  await app.show("general");
+  const title = [...$$("label.field")].find((l) => /Titre de l'application/.test(l.textContent)).querySelector("input");
+  set(title, "  Mon   assistant  ");
+  title.dispatchEvent(new window.Event("change"));
+  await waitFor(async () => (await store.loadConfig()).settings.appTitle === "Mon assistant", { label: "titre enregistré" });
+  await waitFor(() => document.title === "Mon assistant — Paramètres", { label: "titre de l'onglet" });
+  assert.match($("#top h1").textContent, /^Mon assistant Paramètres$/);
+
+  // Mot de passe principal
+  assert.match(document.body.textContent, /clé propre à ce navigateur/);
+  const [pw1, pw2] = [...$$("input[autocomplete='new-password']")].filter((i) => /mot de passe/i.test(i.placeholder));
+  set(pw1, "secret-principal");
+  set(pw2, "autre");
+  byText("button", "Protéger par mot de passe").click();
+  await waitFor(() => /différents/.test(document.body.textContent), { label: "confirmation différente" });
+  set(pw2, "secret-principal");
+  byText("button", "Protéger par mot de passe").click();
+  await waitFor(() => /déverrouillées pour cette session/.test(document.body.textContent), { label: "mot de passe actif" });
+  assert.equal((await store.loadConfig()).vaultMode, "password");
+
+  byText("button", "Verrouiller maintenant").click();
+  await waitFor(() => $(".lock-banner"), { label: "bannière" });
+  await app.show("providers");
+  assert.ok($(".lock-banner"), "la bannière apparaît sur tous les onglets");
+  assert.match($(".card[data-id]").textContent, /token : 🔒 verrouillé/);
+  const pwd = $(".lock-banner input");
+  set(pwd, "secret-principal");
+  byText("button", "Déverrouiller").click();
+  await waitFor(() => !$(".lock-banner") && /sk-t…3456/.test($(".card[data-id]")?.textContent ?? ""), { label: "déverrouillé" });
+  await store.removeMasterPassword();
+});
