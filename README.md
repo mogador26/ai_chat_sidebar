@@ -186,3 +186,4 @@ Code, tests et documentation réalisés avec l'assistance de Claude (Anthropic),
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>  
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
