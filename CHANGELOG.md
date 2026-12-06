@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.3](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.2...v1.4.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* Merge pull request [#5](https://github.com/mogador26/ai_chat_sidebar/issues/5) from mogador26/dependabot/npm_and_yarn/cross-spawn-7.1.2 ([e47c6aa](https://github.com/mogador26/ai_chat_sidebar/commit/e47c6aa551d4ae06a1cfeab7005f0a7362263b0a))
+
 ## [1.4.2](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.1...v1.4.2) (2026-11-29)
 
 
