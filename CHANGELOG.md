@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.4](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.3...v1.4.4) (2026-12-06)
+
+
+### Bug Fixes
+
+* Merge pull request [#8](https://github.com/mogador26/ai_chat_sidebar/issues/8) from mogador26/dependabot/npm_and_yarn/node-forge-1.4.4 ([2fb7de9](https://github.com/mogador26/ai_chat_sidebar/commit/2fb7de92eae8b69504958f0bbcb9923f59890d8d))
+
 ## [1.4.3](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.2...v1.4.3) (2026-12-06)
 
 
