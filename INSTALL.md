@@ -89,7 +89,7 @@ Uniquement avec **Firefox Developer Edition**, **Nightly** ou **ESR** (impossibl
    npm run sign
    ```
    Le fichier signé est créé dans `web-ext-artifacts/`.
-   *Autres possibilités* : la CI (secrets `AMO_API_KEY` / `AMO_API_SECRET`, puis un tag `vX.Y.Z`) ou Docker (`docker build --target signed …`, voir le README).
+   *Autres possibilités* : la CI (secrets `AMO_API_KEY` / `AMO_API_SECRET` et variable `AMO_ADDON_ID` ; signature à chaque Release créée par release-please) ou Docker (`docker build --target signed …`, voir le README).
 4. Chaque signature exige un **numéro de version nouveau** (`version` dans `manifest.json`).
 
 ---
@@ -165,13 +165,23 @@ Options : Paramètres → **Général** → **Affichage** → « Titre de l'appl
 Paramètres → **Outils MCP** → **Ajouter** → URL du serveur (ex. `https://exemple.org/mcp`) + token éventuel → **Tester la connexion** (liste des outils) → **Enregistrer**.
 Seuls les serveurs **HTTP(S)** sont pris en charge ; un serveur « stdio » doit être exposé par un pont HTTP.
 Chaque exécution d'outil demande votre confirmation (**Autoriser / Toujours autoriser / Refuser**).
+Si le serveur propose des **ressources** (documents, données), le modèle peut les lister et les lire (avec la même confirmation). S'il propose des **prompts**, ouvrez le panneau **Outils** de la barre latérale : cliquez sur un prompt, remplissez ses champs (ceux marqués `*` sont obligatoires) puis **Insérer dans la saisie** ; relisez le texte et envoyez-le.
 
 ### Base documentaire (RAG)
 
 Paramètres → **RAG** :
 1. *(Optionnel)* **Embeddings** : choisissez un fournisseur et un modèle d'embeddings (recherche hybride plus pertinente). Sans cela, la recherche est lexicale.
-2. Créez une **collection**, puis importez des fichiers : texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Les PDF et documents Office ne sont pas lus.
+2. Créez une **collection**, puis importez des fichiers : **PDF** (page par page), **Word (.docx)**, **OpenDocument (.odt, .odp)**, **PowerPoint (.pptx)**, texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Non lus : PDF scannés, PDF protégés par mot de passe, anciens `.doc` / `.ppt` / `.xls`, tableurs (enregistrez-les en `.docx`, `.odt` ou PDF texte).
 3. Dans la barre latérale, bouton **Outils** → cochez la collection.
+4. Les réponses qui s'appuient sur la base affichent des renvois **[1]**, **[2]** : cliquez dessus pour voir l'extrait, le document, la page et le lien vers la source (liste **Sources** sous la réponse).
+
+### Discuter d'une page, menu du clic droit
+
+- **Bouton 📄 « Page »** (barre latérale) : joint le texte de l'onglet ouvert — ou de votre sélection — à la prochaine question. La première fois, Firefox demande l'accès aux sites (vous pouvez refuser : le clic droit fonctionne sans). La puce au-dessus de la saisie indique la taille du texte ; **✕** la retire.
+- **Clic droit sur une sélection** : **Expliquer**, **Résumer**, **Traduire en français**, **Reformuler** (la barre latérale s'ouvre et répond), **Ajouter la sélection à la base documentaire**.
+- **Clic droit sur une page** : **Discuter de cette page**, **Résumer cette page**, **Ajouter cette page à la base documentaire**.
+- Les pages ajoutées vont dans la collection **« Navigation »** (créée et activée au premier ajout ; autre collection : Paramètres → RAG → *Ajouts depuis le navigateur*). Réajouter une page remplace sa version précédente.
+- Sur Android, le menu du clic droit n'existe pas pour les extensions.
 
 ### Recherche web
 
@@ -231,7 +241,12 @@ La désinstallation efface les réglages, tokens, conversations et collections R
 | « E-mail » n'ouvre aucune messagerie | aucune application associée aux liens `mailto` | Paramètres de Firefox → Général → Applications → **mailto** : choisissez votre messagerie |
 | Bandeau « 🔒 Clés API verrouillées » | mot de passe principal non saisi depuis le démarrage de Firefox | saisissez-le dans le bandeau |
 | « Certaines clés API n'ont pas pu être déchiffrées » | clé de chiffrement du navigateur perdue (données de l'extension effacées) | ressaisissez les clés concernées |
+| Signature : « Duplicate add-on ID found » | l'identifiant `gecko.id` appartient déjà à un autre module sur addons.mozilla.org (c'est le cas de l'exemple `@example.com`) | choisissez un identifiant à vous (variable `AMO_ADDON_ID` ou `manifest.json`) et gardez-le ensuite |
 | Import Chroma incomplet | base en mode WAL non synchronisée | fermez Chroma avant l'import |
+| « Impossible de lire cette page » | page interne de Firefox (`about:`), lecteur PDF intégré, boutique d'extensions, site protégé | copiez le texte dans la saisie, ou enregistrez le PDF et importez-le dans la base documentaire |
+| « Accès aux pages refusé » (bouton Page) | autorisation d'accès aux sites refusée | utilisez le clic droit → « Discuter de cette page », ou réessayez et acceptez |
+| « PDF sans texte (document scanné ?) » | PDF composé d'images | passez-le dans un logiciel de reconnaissance de caractères (OCR) puis réimportez |
+| « ancien format Office … ou document chiffré » | `.doc`, `.ppt`, `.xls` ou fichier protégé | enregistrez-le en `.docx`, `.odt`, `.pptx` ou PDF |
 
 Pour les erreurs techniques : `about:debugging` → AI Chat Sidebar → **Examiner** → onglet **Console**.
 

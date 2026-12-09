@@ -21,6 +21,7 @@
       <button class="iconbtn" id="btn-new" type="button" title="Nouvelle conversation" data-icon="plus"></button>
       <button class="iconbtn" id="btn-history" type="button" title="Historique" data-icon="history"></button>
       <button class="iconbtn" id="btn-web" type="button" title="Recherche web (activer / désactiver)" aria-pressed="false" data-icon="globe"></button>
+      <button class="iconbtn" id="btn-page" type="button" title="Discuter de la page ouverte (ou de la sélection)" data-icon="page"></button>
       <button class="iconbtn" id="btn-tools" type="button" title="Outils et connaissances (MCP, RAG)" data-icon="tool"></button>
       <button class="iconbtn" id="btn-tab" type="button" title="Ouvrir dans un onglet" data-icon="external"></button>
       <button class="iconbtn" id="btn-options" type="button" title="Paramètres (fournisseurs, MCP, RAG)" data-icon="settings"></button>
@@ -33,6 +34,7 @@
 
   <footer>
     <div id="status" role="status"></div>
+    <div id="context-slot" hidden></div>
     <form id="composer">
       <textarea id="input" rows="1" placeholder="Écrire un message…" aria-label="Message"></textarea>
       <button id="send" class="btn primary" type="submit" title="Envoyer (Entrée)"></button>

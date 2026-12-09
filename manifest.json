@@ -12,27 +12,17 @@
       "id": "hds-support@proton.me",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
-        "required": [
-          "personalCommunications",
-          "authenticationInfo"
-        ]
+        "required": ["personalCommunications", "authenticationInfo", "websiteContent"]
       }
     },
     "gecko_android": {
       "strict_min_version": "142.0"
     }
   },
-  "permissions": [
-    "storage",
-    "unlimitedStorage"
-  ],
-  "optional_host_permissions": [
-    "<all_urls>"
-  ],
+  "permissions": ["storage", "unlimitedStorage", "menus", "activeTab", "scripting"],
+  "optional_host_permissions": ["<all_urls>"],
   "background": {
-    "scripts": [
-      "background.js"
-    ]
+    "scripts": ["background.js"]
   },
   "action": {
     "default_title": "AI Chat",
@@ -50,9 +40,7 @@
   },
   "commands": {
     "_execute_sidebar_action": {
-      "suggested_key": {
-        "default": "Alt+Shift+Y"
-      },
+      "suggested_key": { "default": "Alt+Shift+Y" },
       "description": "Ouvrir / fermer la barre latérale AI Chat"
     }
   },

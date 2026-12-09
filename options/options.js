@@ -7,6 +7,7 @@ import { ToolRegistry } from "../lib/tools.js";
 import * as ragdb from "../lib/ragdb.js";
 import { createServices } from "../lib/services.js";
 import { isSqliteBuffer, readChromaSqlite, parseChromaJson, chromaToDocuments } from "../lib/chroma.js";
+import { extractDocument, isExtractable, LEGACY_EXT } from "../lib/docextract.js";
 import { ZONES, ENERGY_METHODS } from "../lib/energy.js";
 import { maskSecret } from "../lib/vault.js";
 import { webSearch, WEB_ENGINES, webOrigins } from "../lib/web.js";
@@ -472,7 +473,7 @@ export async function init() {
         field("Nom", name),
         field("Type d'API", type),
         el("div", { class: "field span2" }, el("span", { class: "label" }, "URL de base de l'API"), url, urlHint, insecure),
-        el("div", { class: "field span2" }, el("span", { class: "label" }, "Token / clé d'API"), secret.row, el("span", { class: "hint" }, "Enregistré en clair dans le profil Firefox (stockage local de l'extension) et envoyé uniquement à l'URL ci-dessus. Laissez vide pour un serveur local sans authentification.")),
+        el("div", { class: "field span2" }, el("span", { class: "label" }, "Token / clé d'API"), secret.row, el("span", { class: "hint" }, "Enregistré chiffré dans le profil Firefox et envoyé uniquement à l'URL ci-dessus. Laissez vide pour un serveur local sans authentification.")),
         field("Modèle par défaut", el("div", {}, model, datalist), "« Tester et charger les modèles » remplit la liste de suggestions."),
         field("En-têtes HTTP supplémentaires", headers, "Optionnel, un par ligne : Nom: valeur."),
         el("div", { class: "span2" }, enabled.row)
@@ -638,6 +639,7 @@ export async function init() {
       el("h2", {}, "RAG — bases de connaissances"),
       el("p", { class: "lead" }, "Importez des documents dans des collections locales (stockées dans le navigateur) ou référencez un service RAG externe : le modèle pourra les interroger comme un outil."),
       embeddingSection(cfg),
+      captureSection(cfg, collections),
       collectionsSection(cfg, collections),
       el("h3", {}, "Services RAG distants (HTTP)"),
       el("p", { class: "hint" }, "Référencez un endpoint qui reçoit une requête en JSON et renvoie des extraits. Il devient un outil que le modèle peut appeler."),
@@ -709,6 +711,30 @@ export async function init() {
       el("p", { class: "hint" }, "Sans modèle d'embeddings, la recherche est lexicale (BM25). Avec un modèle, elle devient hybride (lexicale + sémantique). Le modèle est enregistré dans chaque collection à sa création ; pour changer, utilisez « Réindexer »."),
       el("div", { class: "grid" }, field("Fournisseur d'embeddings (compatible OpenAI)", provider), field("Modèle d'embeddings", el("div", {}, model, embDl), "Les modèles d'embeddings du fournisseur sont proposés (champ à remplir après « Tester et charger les modèles » dans l'onglet Fournisseurs)."), field("Taille des extraits (caractères)", chunk), field("Recouvrement (caractères)", overlap), field("Extraits renvoyés (top-k)", topk)),
       el("div", { class: "row" }, test),
+      msg
+    );
+  }
+
+  /** Collection qui reçoit les pages et sélections ajoutées depuis le navigateur (clic droit, bouton « Page »). */
+  function captureSection(cfg, collections) {
+    const sel = el(
+      "select",
+      { "aria-label": "Collection de navigation" },
+      el("option", { value: "" }, "« Navigation » (créée au premier ajout)"),
+      ...collections.map((c) => el("option", { value: c.id }, c.name))
+    );
+    sel.value = collections.some((c) => c.id === cfg.settings.ragCaptureCollectionId) ? cfg.settings.ragCaptureCollectionId : "";
+    const msg = flashBox();
+    sel.addEventListener("change", async () => {
+      await store.saveSettings({ ragCaptureCollectionId: sel.value });
+      msg.set("Enregistré.", "ok");
+    });
+    return el(
+      "div",
+      { class: "card", "data-form": "capture" },
+      el("div", { class: "card-head" }, el("span", { class: "title" }, "Ajouts depuis le navigateur")),
+      el("p", { class: "hint" }, "Clic droit › « Ajouter cette page à la base documentaire » ou « Ajouter la sélection… » : le texte (avec son adresse, pour les citations) est indexé dans cette collection. Ajouter de nouveau la même page remplace la version précédente."),
+      field("Collection de destination", sel),
       msg
     );
   }
@@ -785,7 +811,10 @@ export async function init() {
         confirmButton("Supprimer", "Confirmer la suppression", async () => {
           await ragdb.deleteCollection(c.id);
           const s = (await store.loadConfig()).settings;
-          await store.saveSettings({ ragCollectionIds: s.ragCollectionIds.filter((x) => x !== c.id) });
+          await store.saveSettings({
+            ragCollectionIds: s.ragCollectionIds.filter((x) => x !== c.id),
+            ...(s.ragCaptureCollectionId === c.id ? { ragCaptureCollectionId: "" } : {}),
+          });
           if (selectedCollection === c.id) selectedCollection = null;
           setNotice(`Collection « ${c.name} » supprimée.`);
           rerender();
@@ -795,7 +824,19 @@ export async function init() {
     );
   }
 
-  const BINARY_EXT = /\.(pdf|docx?|xlsx?|pptx?|odt|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
+  const BINARY_EXT = /\.(doc|xlsx?|ppt|ods|rtf|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
+
+  // pdf.js (vendor/pdfjs, copie conforme) n'est chargé qu'au premier PDF importé.
+  let pdfjsPromise = null;
+  const loadPdfjs = () =>
+    (pdfjsPromise ??= (globalThis.__AICHAT_LOAD_PDFJS__?.() ??
+      import("../vendor/pdfjs/pdf.min.mjs").then((m) => {
+        m.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+        return m;
+      })).catch((e) => {
+      pdfjsPromise = null;
+      throw e;
+    }));
   const MAX_FILE = 20 * 1024 * 1024;
 
   function htmlToText(html) {
@@ -813,7 +854,13 @@ export async function init() {
    * document par source ; tout autre fichier donne un seul document. Les vecteurs de Chroma ne sont pas repris :
    * les extraits sont ré-encodés avec le modèle d'embeddings de la collection.
    */
-  async function fileToDocuments(file) {
+  async function fileToDocuments(file, onProgress) {
+    if (isExtractable(file.name)) {
+      if (file.size > MAX_FILE) throw new Error("fichier trop volumineux (max. 20 Mo).");
+      const bytes = new Uint8Array(file.buffer ?? (await file.arrayBuffer()));
+      const { text, note } = await extractDocument({ name: file.name, bytes }, { loadPdfjs, onProgress });
+      return { docs: [{ name: file.name, text }], note, warnings: [] };
+    }
     if (/\.(sqlite3?|db)$/i.test(file.name) || file.buffer) {
       if (file.size > MAX_SQLITE) throw new Error("base trop volumineuse (max. 500 Mo).");
       const buf = new Uint8Array(file.buffer ?? (await file.arrayBuffer()));
@@ -836,6 +883,8 @@ export async function init() {
   }
 
   async function readFileAsText(file) {
+    if (LEGACY_EXT.test(file.name))
+      throw new Error("format non pris en charge : enregistrez-le en .docx, .odt, .pptx ou PDF (les anciens formats .doc/.ppt et les tableurs ne sont pas lus).");
     if (BINARY_EXT.test(file.name)) throw new Error("format non supporté (convertissez-le en texte, Markdown ou HTML).");
     if (file.size > MAX_FILE) throw new Error("fichier trop volumineux (max. 20 Mo).");
     let text = await file.text();
@@ -860,14 +909,17 @@ export async function init() {
     for (const file of files) {
       const li = ui.log(`${file.name} : lecture…`);
       try {
-        const { docs, note, warnings } = await fileToDocuments(file);
+        const { docs, note, warnings } = await fileToDocuments(file, (i, n) => {
+          li.textContent = `${file.name} : lecture de la page ${i}/${n}…`;
+          ui.progress(i / n / 2);
+        });
         if (!docs.length) throw new Error("aucun texte exploitable.");
         let done = 0;
         const failed = [];
         for (const [i, d] of docs.entries()) {
           li.textContent = `${file.name} : ${note ? note + " — " : ""}indexation ${i + 1}/${docs.length}…`;
           try {
-            await ragdb.addDocument(colId, { name: d.name, text: d.text }, {
+            await ragdb.addDocument(colId, { name: d.name, text: d.text, url: d.url }, {
               chunkSize: settings.ragChunkSize,
               overlap: settings.ragChunkOverlap,
               embedder,
@@ -890,8 +942,11 @@ export async function init() {
     ui.progress(0);
   }
 
+  // Journal d'import conservé par collection : la page est redessinée à la fin d'un import.
+  const importLogs = new Map();
   function documentsPanel(col, cfg) {
-    const logList = el("ul", { class: "log" });
+    if (!importLogs.has(col.id)) importLogs.set(col.id, el("ul", { class: "log" }));
+    const logList = importLogs.get(col.id);
     const bar = el("div", {});
     const progress = el("div", { class: "progress", hidden: true }, bar);
     const ui = {
@@ -936,7 +991,7 @@ export async function init() {
         rerender();
       }
     };
-    const picker = el("input", { type: "file", multiple: true, accept: ".txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
+    const picker = el("input", { type: "file", multiple: true, accept: ".pdf,.docx,.odt,.pptx,.odp,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
     picker.addEventListener("change", () => picker.files?.length && run([...picker.files]));
     const pasteName = el("input", { type: "text", placeholder: "Nom du document (ex. notes.md)" });
     const pasteText = el("textarea", { rows: 5, placeholder: "Collez du texte ici…" });
@@ -963,7 +1018,7 @@ export async function init() {
         "div",
         { class: "import" },
         el("strong", {}, "Importer des fichiers"),
-        el("p", { class: "hint" }, "Texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Les PDF et documents Office ne sont pas supportés : convertissez-les en texte."),
+        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp), PowerPoint (.pptx), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls, tableurs."),
         picker,
         el("div", { class: "field", style: "margin-top:12px" }, el("span", { class: "label" }, "Ou coller du texte"), pasteName, pasteText),
         el("div", { class: "row" }, addPaste),
@@ -1197,7 +1252,7 @@ export async function init() {
     const webToken = webSecret.input;
     const webCount = el("input", { type: "number", min: 1, max: 10, value: s.webMaxResults });
     const urlField = field("URL de l'instance SearXNG", webUrl, "Le format JSON doit être activé côté serveur (search.formats: [html, json]).");
-    const tokenField = field("Clé API / token", webSecret.row, "Stocké en clair dans le profil Firefox, comme les autres tokens.");
+    const tokenField = field("Clé API / token", webSecret.row, "Chiffré dans le profil Firefox, comme les autres clés API.");
     const syncWebFields = () => {
       const e = WEB_ENGINES[engine.value];
       urlField.hidden = !e.needsUrl;

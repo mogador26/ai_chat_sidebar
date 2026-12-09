@@ -10,8 +10,12 @@ Chat avec des LLM dans la barre latérale de Firefox, avec **outils MCP**, **RAG
 - **Envoi par e-mail** : bouton « E-mail » sous chaque réponse → formulaire (destinataires, copie, objet, texte, question incluse ou non) → **votre messagerie** s'ouvre avec le brouillon (lien `mailto:`), vous vérifiez et envoyez. L'extension n'envoie rien elle-même et le modèle ne peut pas déclencher d'envoi. Texte long (> 2 000 caractères de lien) : copié dans le presse-papiers à coller.
 - **Titre configurable** : Paramètres → Général → Affichage → « Titre de l'application » (barre latérale, popup, onglet, info-bulle du bouton, page de paramètres).
 - **Popup ou barre latérale** : le bouton de la barre d'outils ouvre le chat dans une fenêtre popup ou dans la barre latérale (réglage dans Paramètres → Général → Affichage).
-- **Outils MCP** : serveurs distants en *Streamable HTTP* (repli automatique sur l'ancien transport HTTP+SSE).
-- **RAG** : collections locales (import de fichiers texte/Markdown/HTML/CSV/JSON/code, recherche hybride BM25 + embeddings) et services RAG HTTP externes. Le modèle les interroge via un outil, ou les extraits sont injectés automatiquement.
+- **Discuter de la page ouverte** : bouton 📄 « Page » (ou clic droit → « Discuter de cette page ») : le texte de la page — ou de la sélection — accompagne votre question (puce retirable au-dessus de la saisie, taille affichée, troncature signalée).
+- **Clic droit sur une sélection** : Expliquer, Résumer, Traduire en français, Reformuler — la barre latérale s'ouvre et répond aussitôt. Clic droit sur une page : Discuter de cette page, Résumer cette page.
+- **Base documentaire en naviguant** : clic droit → « Ajouter cette page / la sélection à la base documentaire » : le texte et son adresse sont indexés en un clic dans la collection « Navigation » (réglable) ; réajouter la même page remplace l'ancienne version.
+- **Outils MCP** : serveurs distants en *Streamable HTTP* (repli automatique sur l'ancien transport HTTP+SSE). **Ressources** (le modèle peut les lister et les lire) et **prompts** (proposés dans le panneau Outils, avec leurs arguments, insérés dans la saisie) quand le serveur les annonce.
+- **RAG** : collections locales (import **PDF** avec numéros de page, **Word .docx**, **OpenDocument .odt/.odp**, **PowerPoint .pptx**, texte/Markdown/HTML/CSV/JSON/code, ChromaDB ; recherche hybride BM25 + embeddings) et services RAG HTTP externes. Le modèle les interroge via un outil, ou les extraits sont injectés automatiquement.
+- **Citations cliquables** : les renvois `[1]`, `[2]` des réponses ouvrent l'extrait cité (document, collection, page, lien vers la source) dans une liste « Sources » repliable, conservée avec la conversation.
 
 ## Téléchargement
 
@@ -62,6 +66,7 @@ Le paquet n'est produit que si les tests et le lint passent. Les clés AMO passe
 Le workflow GitHub `.github/workflows/ci.yml` gère les versions avec [release-please](https://github.com/googleapis/release-please) :
 
 1. **check** : `npm test` + `npm run lint`, sur chaque push et chaque demande de fusion.
+1. **e2e** : tests de bout en bout Playwright (`e2e/`) dans **Chromium et Firefox** : ajout d'un fournisseur et chargement des modèles, clé chiffrée et masquée, chat en flux et rendu Markdown, indicateur énergie / CO₂, envoi par e-mail, protection contre le HTML injecté, mot de passe principal, titre, affichage en largeur de barre latérale. **release-please n'est lancé que si ces tests passent.**
 2. **package** : `dist/*.zip` et son double `dist/*.xpi`, après contrôle qu'aucun fichier de développement n'y figure, publiés comme artefacts du pipeline.
 3. **release-please**, à chaque push sur `main` : lit les messages de commit au format [Conventional Commits](https://www.conventionalcommits.org/fr/) et tient à jour une **Release PR** qui calcule la prochaine version, met à jour `CHANGELOG.md`, `package.json`, `package-lock.json` et la `version` de **`manifest.json`** (le plugin Firefox), déclarée dans `extra-files` de `release-please-config.json`. Le job **check** échoue si ces versions divergent.
    - `fix: …` → version corrective (1.4.0 → 1.4.1) ;
@@ -73,7 +78,7 @@ Le workflow GitHub `.github/workflows/ci.yml` gère les versions avec [release-p
 À configurer une fois dans le dépôt GitHub :
 - *Settings → Actions → General → Workflow permissions* : cocher **Allow GitHub Actions to create and approve pull requests** (sinon la Release PR ne peut pas être ouverte) ;
 - *(facultatif)* secret `RELEASE_PLEASE_TOKEN` (jeton personnel) : avec le jeton par défaut, la Release PR ne déclenche pas les tests ;
-- *(facultatif)* secrets `AMO_API_KEY` / `AMO_API_SECRET` pour la signature ; un `gecko.id` à vous est requis dans `manifest.json`.
+- *(facultatif)* secrets `AMO_API_KEY` / `AMO_API_SECRET` pour la signature, **et un identifiant de module à vous** : variable de dépôt `AMO_ADDON_ID` (*Settings → Secrets and variables → Actions → Variables*, prioritaire) ou `browser_specific_settings.gecko.id` dans `manifest.json`. L'identifiant d'exemple `ai-chat-sidebar@example.com` est déjà pris sur addons.mozilla.org (« Duplicate add-on ID found ») : le job s'arrête avant d'appeler Mozilla s'il est encore en place. Les paquets non signés sont attachés à la Release avant la tentative de signature.
 
 La version de départ est dans `.release-please-manifest.json` (`1.4.0`). Ne modifiez plus la version à la main : release-please s'en charge.
 `.gitlab-ci.yml` (GitLab) reste sur l'ancien fonctionnement : tests, paquets, puis signature et artefacts sur un tag `vX.Y.Z` créé à la main.
@@ -118,11 +123,13 @@ Quand l'API renvoie `429`, le message n'est pas perdu : une boîte « Mise en at
 ### 2. Outils MCP (Paramètres → Outils MCP)
 
 Ajoutez l'URL du serveur (ex. `https://exemple.org/mcp`) et, si besoin, un token (envoyé en `Authorization: Bearer …`) ou des en-têtes. **« Tester la connexion »** liste les outils découverts.
+Si le serveur annonce des **ressources**, deux outils s'ajoutent (« Lister les ressources », « Lire une ressource », soumis à confirmation comme les autres) ; les contenus binaires sont décrits, jamais transmis au modèle. S'il annonce des **prompts**, ils apparaissent dans le panneau Outils de la barre latérale : un clic (et ses arguments) place le texte dans la zone de saisie, à relire avant d'envoyer.
 Une extension ne peut pas lancer de processus local : un serveur MCP « stdio » doit être exposé via un pont HTTP.
 
 ### 3. RAG (Paramètres → RAG)
 
-- **Collections locales** : créez une collection, importez des fichiers ou collez du texte. Les PDF et documents Office ne sont pas lus (convertissez-les en texte).
+- **Collections locales** : créez une collection, importez des fichiers ou collez du texte. Formats lus : **PDF** (texte, numéro de page conservé pour les citations), **.docx**, **.odt**, **.pptx**, **.odp**, texte, Markdown, HTML, CSV, JSON, code. Non lus, avec un message explicite : PDF scannés (pas de reconnaissance de caractères), PDF protégés par mot de passe, anciens formats `.doc` / `.ppt` / `.xls`, tableurs. La lecture des PDF utilise [pdf.js](https://mozilla.github.io/pdf.js/) (Mozilla, Apache-2.0), embarqué tel quel dans `vendor/pdfjs/`.
+- **Ajouts depuis le navigateur** : clic droit sur une page ou une sélection → « Ajouter … à la base documentaire ». Collection de destination : Paramètres → RAG → « Ajouts depuis le navigateur » (par défaut « Navigation », créée et activée au premier ajout).
 - **Import ChromaDB** : sélectionnez la base `chroma.sqlite3` (dossier de persistance de Chroma ≥ 0.4, jusqu'à 500 Mo) ou un export JSON/JSONL (`collection.get(include=["documents","metadatas"])`, liste d'objets `{id, document, metadata}`). Les enregistrements sont regroupés en un document par source (métadonnée `source`, `file_path`, `url`…), remis dans l'ordre (`chunk_index`…) puis ré-indexés avec les paramètres de la collection. **Les vecteurs de Chroma ne sont pas repris** : ils proviennent d'un autre modèle, or les questions doivent être encodées par le même modèle que les extraits. Si la base est en mode WAL, fermez Chroma avant l'import pour que tout soit écrit dans le fichier.
 - **Embeddings** (optionnel) : choisissez un fournisseur compatible OpenAI et un modèle d'embeddings. Sans cela, la recherche est lexicale (BM25) ; avec, elle devient hybride. Le modèle est mémorisé dans chaque collection à sa création ; « Réindexer » permet de changer.
 - **Services RAG distants** : URL en POST, modèle de corps JSON (`{{query}}`, `{{top_k}}`), chemin du résultat. Ils deviennent des outils au même titre que MCP.
@@ -130,6 +137,8 @@ Une extension ne peut pas lancer de processus local : un serveur MCP « stdio »
 Dans la barre latérale, le bouton **Outils** permet d'activer/désactiver chaque outil, de cocher les collections utilisables et d'activer l'injection automatique des extraits.
 
 ## Sécurité et confidentialité
+
+- **Lecture des pages** : jamais en arrière-plan. Le texte d'une page n'est lu qu'à votre demande (entrée du menu du clic droit — autorisation temporaire `activeTab`, sans accès permanent — ou bouton « Page », qui demande l'accès aux sites une fois, refusable). Il part vers le fournisseur IA choisi, délimité et signalé au modèle comme une donnée (une page peut contenir des instructions piégées). Les champs de formulaire (mots de passe…) ne sont jamais lus. Permissions ajoutées au manifeste : `menus`, `activeTab`, `scripting` (aucune n'affiche d'avertissement à l'installation) ; la transmission de contenu de pages est déclarée à Firefox (`data_collection_permissions` : `websiteContent`).
 
 - L'extension n'a **pas de serveur propre** : vos messages, extraits RAG et résultats d'outils ne vont qu'aux URLs que vous configurez.
 - Les **clés API sont chiffrées** (AES-256-GCM) dans le profil Firefox et envoyées uniquement à leur URL. Par défaut, la clé de chiffrement est propre au navigateur et non exportable (elle protège le stockage, les exports et les sauvegardes, mais pas une copie complète du profil). Avec un **mot de passe principal** (Paramètres → Général → Protection des clés API ; PBKDF2-SHA-256, 600 000 itérations), les clés sont illisibles sans lui ; il est demandé une fois par session du navigateur, et sa perte oblige à ressaisir les clés. Les clés s'affichent masquées (`sk-a…1234`) avec des boutons **Afficher** et **Copier**. L'export de configuration exclut les clés par défaut.
@@ -145,7 +154,11 @@ Dans la barre latérale, le bouton **Outils** permet d'activer/désactiver chaqu
 
 ```
 manifest.json            MV3, sidebar_action, permissions optionnelles
-background.js            bouton de barre d'outils
+background.js            bouton de barre d'outils, menu du clic droit
+content/extract.js       lecture du texte d'une page (injectée à la demande)
+lib/pagecontext.js       contexte de page / sélection pour le modèle, actions du menu
+lib/docextract.js        extraction PDF (pdf.js), DOCX, ODT, PPTX, ODP
+vendor/pdfjs/            pdf.js (copie conforme épinglée, licence Apache-2.0)
 lib/llm.js               clients OpenAI-compatible / Anthropic (streaming, tools, modèles, embeddings)
 lib/mcp.js               client MCP (Streamable HTTP + HTTP/SSE)
 lib/tools.js             registre d'outils : MCP, rag_search local, RAG HTTP
@@ -156,7 +169,7 @@ lib/rag.js, ragdb.js     découpage, BM25, cosinus, RRF ; stockage IndexedDB
 lib/markdown.js, dom.js  rendu sûr, helpers DOM
 sidebar/                 interface de chat
 options/                 paramètres
-tests/                   125 tests (node:test)
+tests/                   tests node:test ; e2e/ : Playwright ; firefox/ : extension installée dans un vrai Firefox
 ```
 
 ## Développement
@@ -167,18 +180,22 @@ Les règles et la méthode de travail (Spec-Driven Development selon Spec Kit, c
 npm install
 npm test        # sse, llm, mcp, rag, agent, markdown, sidebar (jsdom), options (jsdom)
 npm run lint    # web-ext lint
+npx playwright install chromium firefox   # une fois
+npm run test:e2e   # tests de bout en bout (E2E_BROWSERS=chromium pour un seul navigateur)
+npm run test:firefox  # extension installée dans un vrai Firefox (FIREFOX_BIN, GECKODRIVER ; sinon : sh firefox/install-firefox.sh)
 ```
 
-Les tests utilisent de faux serveurs HTTP locaux (OpenAI, Anthropic, MCP Streamable/SSE, embeddings, RAG), `fake-indexeddb` et `jsdom` : ils exécutent les vraies pages `sidebar.html` / `options.html`. **Ils ne remplacent pas un essai dans un vrai Firefox** (permissions, rendu CSS, comportement de la barre latérale) : ces points n'ont pas été vérifiés automatiquement.
+Les tests utilisent de faux serveurs HTTP locaux (OpenAI, Anthropic, MCP Streamable/SSE, embeddings, RAG), `fake-indexeddb` et `jsdom` : ils exécutent les vraies pages `sidebar.html` / `options.html`. `npm run test:firefox` installe l'extension dans un vrai Firefox (WebDriver) : manifeste, script de fond, demandes d'autorisation, pdf.js sous la CSP, lecture d'une page. Restent à vérifier à la main (liste dans [AGENTS.md](AGENTS.md)) : la vraie barre latérale, le menu du clic droit, l'affichage des invites d'autorisation et Android.
 
 ## Limites connues
 
-- Pas de PDF / Office en entrée RAG ; pas de pièces jointes ni d'images dans le chat.
+- Pas de reconnaissance de caractères (PDF scannés), ni d'anciens formats Office ou de tableurs en entrée RAG ; pas de pièces jointes ni d'images dans le chat.
+- Pages illisibles par une extension : pages internes de Firefox (`about:`), lecteur PDF intégré, boutique d'extensions, certains sites protégés.
 - Le streaming s'arrête si la barre latérale ou le popup est fermé pendant une réponse (le popup se ferme dès qu'on clique ailleurs : préférez la barre latérale ou « Ouvrir dans un onglet » pour les réponses longues).
 - La recherche web passe par les outils : le modèle doit supporter l'appel d'outils. Les outils de recherche intégrés des fournisseurs (OpenAI, Anthropic) ne sont pas utilisés.
-- MCP : outils uniquement (pas de ressources, prompts ni sampling).
+- MCP : outils, ressources et prompts ; pas de *sampling*, d'*elicitation* ni d'abonnement aux ressources.
 - Les recherches RAG chargent la collection en mémoire : prévu pour quelques milliers d'extraits, pas pour des corpus massifs.
-- Firefox pour Android : le chat s'ouvre dans un onglet (non testé).
+- Firefox pour Android : le chat s'ouvre dans un onglet ; pas de menu du clic droit (vérification manuelle uniquement).
 
 ---
 
@@ -186,4 +203,3 @@ Code, tests et documentation réalisés avec l'assistance de Claude (Anthropic),
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>  
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-

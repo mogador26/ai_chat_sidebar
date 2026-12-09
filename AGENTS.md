@@ -21,7 +21,11 @@ manifest.json, background.js     extension (MV3, event page)
 lib/                             modules partagés (llm, mcp, rag, ragdb, chroma, tools, agent, web, energy, mail, vault, storage, markdown, dom, util…)
 sidebar/                         interface de chat (barre latérale, popup, onglet)
 options/                         page de paramètres
+content/extract.js               script injecté à la demande (texte d'une page)
+vendor/pdfjs/                    pdf.js, copie conforme épinglée (ne pas modifier : npm run vendor:pdfjs)
 tests/                           tests node:test (+ fixtures/)
+e2e/                             tests de bout en bout Playwright (*.spec.mjs, serveur simulé, shim d'API)
+firefox/                         extension installée dans un vrai Firefox (WebDriver/geckodriver, sans dépendance)
 .specify/memory/constitution.md  principes non négociables du projet
 .specify/templates/              modèles spec / plan / tasks / checklist
 .specify/scripts/bash/           script de création d'une feature
@@ -38,12 +42,14 @@ README.md, INSTALL.md            documentation utilisateur
 |---|---|
 | Installer les dépendances (outillage de test uniquement) | `npm ci --ignore-scripts` |
 | Tests (doivent tous passer) | `npm test` |
-| Analyse de l'extension (0 erreur, 0 avertissement) | `npm run lint` |
+| Tests de bout en bout dans de vrais navigateurs (Playwright) | `npm run test:e2e` — navigateurs : `npx playwright install chromium firefox` ; un seul : `E2E_BROWSERS=chromium npm run test:e2e` |
+| Extension installée dans un vrai Firefox | `npm run test:firefox` — variables `FIREFOX_BIN` et `GECKODRIVER` (ou dans le PATH) ; sans Firefox : `sh firefox/install-firefox.sh` (conda-forge) affiche les variables à exporter |
+| Analyse de l'extension (0 erreur ; 2 avertissements connus dans `vendor/pdfjs`) | `npm run lint` |
 | Paquet `dist/ai_chat_sidebar-X.Y.Z.zip` (copie en `.xpi` pour Firefox) | `npm run build` |
 | Lancer un Firefox de test avec l'extension | `npm start` |
 | Tests + lint + paquets dans Docker | `docker build --output type=local,dest=dist .` |
 
-Aucune tâche n'est terminée tant que `npm test` **et** `npm run lint` ne passent pas.
+Aucune tâche n'est terminée tant que `npm test`, `npm run test:e2e`, `npm run test:firefox` **et** `npm run lint` ne passent pas. La CI n'ouvre aucune Release PR ni Release si l'un d'eux échoue.
 
 ---
 
@@ -58,7 +64,7 @@ Les règles complètes et prioritaires sont dans [`.specify/memory/constitution.
 5. **Pas de serveur propre ni de télémétrie** : seules les URLs configurées ou approuvées par l'utilisateur sont contactées.
 6. **Erreurs actionnables** en français (quoi vérifier), jamais une exception brute.
 7. **Simplicité** : pas de bundler, pas de nouvelle dépendance d'exécution sans justification dans `plan.md` (section « Suivi de complexité »).
-8. **Tests** : `node:test`, pages réelles chargées dans `jsdom`, faux serveurs HTTP locaux (`tests/helpers.js`), `fake-indexeddb`. Tout bug corrigé reçoit un test de non-régression.
+8. **Tests** : unitaires et d'intégration avec `node:test` (pages réelles dans `jsdom`, faux serveurs HTTP de `tests/helpers.js`, `fake-indexeddb`) ; **de bout en bout** avec Playwright dans `e2e/` (pages de l'extension dans Chromium et Firefox, API d'extension simulée `e2e/shim.js`, API LLM simulée `e2e/server.mjs`). Un parcours utilisateur nouveau ou modifié reçoit un test e2e ; tout bug corrigé reçoit un test de non-régression.
 
 ---
 
@@ -116,15 +122,36 @@ Les outils qui intègrent Spec Kit exposent ces phases sous forme de commandes (
 ### Avant de proposer une modification
 
 - [ ] Spec, plan et tasks à jour pour tout changement visible (section 4)
-- [ ] Tests ajoutés ou adaptés ; `npm test` vert
-- [ ] `npm run lint` : 0 erreur, 0 avertissement
+- [ ] Tests ajoutés ou adaptés ; `npm test`, `npm run test:e2e` et `npm run test:firefox` verts
+- [ ] `npm run lint` : 0 erreur, pas d'avertissement nouveau (hors `vendor/`)
+- [ ] Changement touchant la barre latérale, le menu, les autorisations ou Android : liste de vérification manuelle ci-dessous
 - [ ] Aucun HTML dynamique ni secret journalisé (recherche de `innerHTML`, `eval`, `console.`)
 - [ ] Textes d'interface en français ; README / INSTALL mis à jour si besoin
 - [ ] Message de commit conventionnel
 
 ---
 
+### Vérification manuelle (ce que WebDriver ne pilote pas)
+
+Firefox de bureau, extension chargée par `about:debugging` → « Charger un module temporaire » (ou `npm start`) :
+- [ ] Barre latérale : le bouton de la barre d'outils l'ouvre et la ferme ; Alt+Maj+Y aussi ; le titre configuré s'affiche.
+- [ ] Mode popup (Paramètres → Général → Affichage) : le bouton ouvre le popup ; « Page » y lit l'onglet **sans** demande d'autorisation.
+- [ ] Bouton « Page » dans la barre latérale : l'invite d'accès aux sites s'affiche ; « Refuser » → message ; « Autoriser » → puce 📄 avec le titre de l'onglet.
+- [ ] Clic droit sur une sélection : les 5 entrées sont présentes (regroupées sous le nom de l'extension) ; « Expliquer » ouvre la barre latérale et envoie la question.
+- [ ] Clic droit sur une page : « Discuter de cette page » (puce, pas d'envoi), « Résumer cette page », « Ajouter cette page à la base documentaire » (message « Ajouté à « Navigation » »).
+- [ ] Clic droit sur `about:addons` ou un PDF ouvert dans Firefox : message « Impossible de lire cette page ».
+- [ ] Ajout d'un fournisseur : l'invite d'accès à l'origine de l'API s'affiche.
+- [ ] Citations : une réponse issue de la base documentaire affiche `[1]` cliquables et la liste « Sources ».
+
+Firefox pour Android (≥ 142, via `web-ext run -t firefox-android` ou une version signée) :
+- [ ] Le bouton de l'extension ouvre le chat dans un onglet ; envoi d'un message ; paramètres accessibles.
+- [ ] Les entrées du clic droit sont absentes, sans erreur ; le bouton « Page » est masqué (mode onglet).
+
+Reporter le résultat dans le `tasks.md` de la feature (« vérifié manuellement le … sur Firefox X »).
+
 ## 6. Limites connues à garder en tête
 
-- Rien n'est testé automatiquement dans un vrai Firefox (invites de permission, rendu, stockage de clés, Android) : le signaler dans `tasks.md` comme « non vérifié automatiquement ».
-- L'identifiant `browser_specific_settings.gecko.id` (`ai-chat-sidebar@example.com`) est un exemple à remplacer avant toute signature.
+- Les tests e2e Playwright exécutent les pages de l'extension **hors du mécanisme d'extensions** (API `browser.*` simulée) ; `npm run test:firefox` installe la vraie extension mais ne pilote ni la barre latérale, ni le menu du clic droit, ni l'affichage des invites : voir la vérification manuelle ci-dessus. Signature et Android restent manuels.
+- WebDriver et les pages `moz-extension://` : depuis Firefox 138, geckodriver doit être lancé avec `--allow-system-access` (fait par `firefox/webdriver.mjs`), et la navigation vers ces pages se fait depuis une page de l'extension (pas de `goto` direct).
+- `scripting.executeScript({ files })` : chemins **absolus** (`/content/extract.js`) — Firefox résout un chemin relatif par rapport à la page appelante.
+- L'identifiant `browser_specific_settings.gecko.id` du projet est `hds-support@proton.me` (l'exemple `ai-chat-sidebar@example.com`, déjà pris sur addons.mozilla.org, est refusé par la CI). La variable de dépôt `AMO_ADDON_ID` est prioritaire si elle existe. Ne jamais changer un identifiant après une première signature ; les tests Firefox lisent l'identifiant dans le manifeste.
