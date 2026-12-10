@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.4...v1.5.0) (2026-12-10)
+
+
+### Features
+
+* discuter de la page, menu du clic droit, import PDF/Office, citations et MCP ressources/prompts ([e46dad4](https://github.com/mogador26/ai_chat_sidebar/commit/e46dad4aa672e104eba837b5b4eb0c8dc764232a))
+* Merge pull request [#10](https://github.com/mogador26/ai_chat_sidebar/issues/10) from mogador26/feat/page-pdf-mcp-firefox ([b684560](https://github.com/mogador26/ai_chat_sidebar/commit/b684560003717598cc02768459787931d6bfdaa8))
+
 ## [1.4.4](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.3...v1.4.4) (2026-12-06)
 
 
