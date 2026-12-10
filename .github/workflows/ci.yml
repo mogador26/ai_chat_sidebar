@@ -57,7 +57,9 @@ jobs:
   e2e:
     name: Tests de bout en bout (Playwright, Chromium + Firefox)
     needs: check
-    runs-on: ubuntu-latest
+    # Version d'Ubuntu figée : « ubuntu-latest » est passé en 26.04, que « playwright install --with-deps »
+    # (Playwright 1.63) ne prend pas encore en charge (paquets de polices et libavcodec introuvables).
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -87,7 +89,7 @@ jobs:
   firefox:
     name: Extension installée dans un vrai Firefox
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Firefox et geckodriver préinstallés (contenu de l'image connu)
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
