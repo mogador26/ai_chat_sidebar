@@ -9,9 +9,11 @@ import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { ACTIONS, EXTRACT_SCRIPT, makeContext, contextLabel, composeUserContent, captureName, CAPTURE_CHAR_LIMIT } from "../lib/pagecontext.js";
 import { ZONES, ENERGY_METHODS, SAEF_CLASSES, analogies, formatWh, formatG, formatRange, sumReports } from "../lib/energy.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
+const ext = () => globalThis.browser ?? globalThis.chrome; // résolu à l'appel (tests : API simulée après chargement)
 const raf = (f) => (globalThis.requestAnimationFrame ? globalThis.requestAnimationFrame(f) : setTimeout(f, 16));
 const caf = (id) => (globalThis.cancelAnimationFrame ? globalThis.cancelAnimationFrame(id) : clearTimeout(id));
 
@@ -32,7 +34,8 @@ async function copyText(text) {
 }
 
 export async function init() {
-  if (new URLSearchParams(globalThis.location?.search ?? "").get("mode") === "popup") document.body.classList.add("popup");
+  const mode = new URLSearchParams(globalThis.location?.search ?? "").get("mode") || "sidebar";
+  if (mode === "popup") document.body.classList.add("popup");
   hydrateIcons();
   const $ = (id) => document.getElementById(id);
   const ui = {
@@ -51,6 +54,8 @@ export async function init() {
     btnWeb: $("btn-web"),
     appTitle: $("app-title"),
     lockSlot: $("lock-slot"),
+    contextSlot: $("context-slot"),
+    btnPage: $("btn-page"),
   };
   const services = createServices();
   const state = {
@@ -332,7 +337,17 @@ export async function init() {
   }
 
   function userBubble(msg) {
-    const node = el("div", { class: "msg user" }, el("div", { class: "bubble" }, msg.content));
+    const bubble = el("div", { class: "bubble" }, msg.display ?? msg.content);
+    if (msg.context) {
+      const c = msg.context;
+      const label = contextLabel({ ...c, text: { length: c.sent ?? c.chars } });
+      bubble.append(
+        c.url
+          ? el("a", { class: "ctx-ref", href: c.url, target: "_blank", rel: "noopener noreferrer", title: c.url }, label)
+          : el("span", { class: "ctx-ref" }, label)
+      );
+    }
+    const node = el("div", { class: "msg user" }, bubble);
     ui.messages.append(node);
     scrollDown();
     return node;
@@ -413,8 +428,10 @@ export async function init() {
     const calls = el("div", { class: "toolcalls" });
     const actions = el("div", { class: "msg-actions" });
     const energySlot = el("div", { class: "energy-slot" });
-    const root = el("div", { class: "msg assistant empty" }, reasoningBox, body, calls, energySlot, actions);
+    const sourcesSlot = el("div", { class: "sources-slot" });
+    const root = el("div", { class: "msg assistant empty" }, reasoningBox, body, calls, sourcesSlot, energySlot, actions);
     ui.messages.append(root);
+    let sources = null;
     let text = "";
     let reasoning = "";
     let frame = 0;
@@ -429,6 +446,7 @@ export async function init() {
         reasoningBody.textContent = r;
       }
       body.replaceChildren(renderMarkdown(split.text, document));
+      if (sources && !live) linkCitations(body, sources, sourcesSlot);
       body.classList.toggle("typing", live && !!split.text);
       root.classList.toggle("empty", !split.text && !r && !calls.children.length);
       scrollDown();
@@ -461,6 +479,11 @@ export async function init() {
       },
       setEnergy(report) {
         energySlot.replaceChildren(energyView(report));
+      },
+      setSources(list) {
+        sources = Array.isArray(list) && list.length ? list : null;
+        sourcesSlot.replaceChildren(sources ? sourcesView(sources) : "");
+        paint();
       },
       end(msg) {
         live = false;
@@ -496,7 +519,7 @@ export async function init() {
 
   function questionFor(msg) {
     const list = state.conv?.messages ?? [];
-    for (let i = list.indexOf(msg) - 1; i >= 0; i--) if (list[i].role === "user") return list[i].content;
+    for (let i = list.indexOf(msg) - 1; i >= 0; i--) if (list[i].role === "user") return list[i].display ?? list[i].content;
     return "";
   }
 
@@ -554,6 +577,74 @@ export async function init() {
     );
     view.root.append(form);
     to.focus();
+  }
+
+  // ---- Citations cliquables ------------------------------------------------------------------------
+  // Les « [n] » de la réponse qui correspondent à une source du tour deviennent des boutons ; un clic ouvre
+  // la liste « Sources » sur la source n (document, collection, page, extrait, lien d'origine).
+
+  const CITE = /\[(\d{1,3}(?:\s*[,;]\s*\d{1,3})*)\]/g;
+
+  function sourceLabel(src) {
+    return [src.docName, src.collectionName, src.page ? `p. ${src.page}` : ""].filter(Boolean).join(" · ");
+  }
+
+  function sourcesView(list) {
+    const items = list.map((src) =>
+      el(
+        "details",
+        { class: "source", "data-n": String(src.n) },
+        el("summary", {}, el("span", { class: "cite-n" }, `[${src.n}]`), " ", sourceLabel(src)),
+        el(
+          "div",
+          { class: "source-body" },
+          src.url ? el("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", class: "source-link" }, src.url) : null,
+          el("blockquote", {}, src.text)
+        )
+      )
+    );
+    return el("details", { class: "sources" }, el("summary", {}, `Sources (${list.length})`), ...items);
+  }
+
+  function openSource(slot, n) {
+    const box = slot.querySelector("details.sources");
+    if (!box) return;
+    box.open = true;
+    for (const d of box.querySelectorAll("details.source")) {
+      const hit = d.dataset.n === String(n);
+      if (hit) d.open = true;
+      d.classList.toggle("highlight", hit);
+      if (hit) d.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function linkCitations(root, list, slot) {
+    const known = new Set(list.map((x) => x.n));
+    const NF = document.defaultView?.NodeFilter ?? { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
+    const walker = document.createTreeWalker(root, NF.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement?.closest("pre, code, a, button") ? NF.FILTER_REJECT : NF.FILTER_ACCEPT),
+    });
+    const nodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (/\[\d/.test(n.data)) nodes.push(n);
+    for (const node of nodes) {
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      for (const m of node.data.matchAll(CITE)) {
+        const nums = m[1].split(/\s*[,;]\s*/).map(Number);
+        if (!nums.every((x) => known.has(x))) continue;
+        frag.append(node.data.slice(last, m.index), "[");
+        nums.forEach((x, i) => {
+          if (i) frag.append(", ");
+          const src = list.find((y) => y.n === x);
+          frag.append(el("button", { class: "cite", type: "button", title: sourceLabel(src), "data-n": String(x), onclick: () => openSource(slot, x) }, String(x)));
+        });
+        frag.append("]");
+        last = m.index + m[0].length;
+      }
+      if (!last) continue;
+      frag.append(node.data.slice(last));
+      node.replaceWith(frag);
+    }
   }
 
   // ---- Indicateur énergie / CO2 ---------------------------------------------------------------------
@@ -627,6 +718,7 @@ export async function init() {
         v.set(m);
         if (m.toolCalls?.length) v.addToolCalls(m.toolCalls);
         v.end(m);
+        if (m.sources?.length) v.setSources(m.sources);
         if (m.energy?.wh && state.cfg.settings.showEnergy !== false) v.setEnergy(m.energy);
       } else if (m.role === "tool") state.toolViews.get(m.toolCallId)?.setResult(m.content, m.isError);
     }
@@ -686,6 +778,12 @@ export async function init() {
       case "sources": {
         const names = [...new Set(ev.results.map((r) => `${r.docName} (${r.collectionName})`))];
         notice(`Sources injectées : ${names.join(", ")}`);
+        break;
+      }
+      case "citations": {
+        const v = (ev.message && viewByMsg.get(ev.message)) || current;
+        if (v?.root.isConnected) v.setSources(ev.sources);
+        save();
         break;
       }
       case "warning":
@@ -768,7 +866,7 @@ export async function init() {
 
   async function send() {
     const text = ui.input.value.trim();
-    if (!text || state.running) return;
+    if (!text || state.running) return false;
     const provider = currentProvider();
     const model = getModel();
     if (!provider) return notice("Aucun fournisseur IA configuré : ouvrez les paramètres pour en ajouter un.", "warn");
@@ -785,7 +883,13 @@ export async function init() {
     }
     state.conv.providerId = provider.id;
     state.conv.model = model;
-    const msg = { role: "user", content: text, ts: Date.now() };
+    const ctx = state.pageCtx;
+    const msg = { role: "user", content: composeUserContent(text, ctx), ts: Date.now() };
+    if (ctx) {
+      msg.display = text;
+      msg.context = { kind: ctx.kind, title: ctx.title, url: ctx.url, chars: ctx.chars, sent: ctx.text.length, truncated: ctx.truncated };
+      setPageContext(null); // le contexte accompagne une seule question
+    }
     state.conv.messages.push(msg);
     if (state.conv.messages.length === 1) state.conv.title = text.replace(/\s+/g, " ").slice(0, 60);
     ui.input.value = "";
@@ -795,6 +899,132 @@ export async function init() {
     userBubble(msg);
     await save();
     await runTurn(provider, model);
+    return true;
+  }
+
+  // ---- Contexte de page et menu contextuel (feature 011) ------------------------------------------------
+
+  function setPageContext(ctx, page = null) {
+    state.pageCtx = ctx;
+    state.pageRaw = ctx ? page : null;
+    clear(ui.contextSlot);
+    ui.contextSlot.hidden = !ctx;
+    if (!ctx) return;
+    const remove = el("button", { class: "iconbtn", type: "button", title: "Retirer le contexte", "aria-label": "Retirer le contexte", onclick: () => setPageContext(null) }, icon("x", 14));
+    const addBtn = el("button", { class: "btn small", type: "button", title: "Ajouter ce texte à la base documentaire (collection de navigation)", onclick: () => capture(ctx.kind === "selection" ? "capture-selection" : "capture-page", page) }, "Ajouter à la base");
+    ui.contextSlot.append(
+      el("div", { class: "ctx-chip", title: ctx.url ?? ctx.title }, el("span", { class: `ctx-label${ctx.truncated ? " truncated" : ""}` }, contextLabel(ctx)), addBtn, remove)
+    );
+  }
+
+  const UNREADABLE =
+    "Impossible de lire cette page : les pages internes de Firefox (about:, réglages), le lecteur PDF intégré, la boutique d'extensions et certains sites protégés ne sont pas accessibles aux extensions. Copiez le texte dans la zone de saisie ou enregistrez le document pour l'importer dans la base documentaire.";
+
+  /** Lit la page de l'onglet actif (barre latérale ou popup). */
+  async function readActivePage() {
+    const [tab] = await ext().tabs.query({ active: true, currentWindow: true });
+    if (!tab) throw new Error("aucun onglet actif");
+    const [res] = await ext().scripting.executeScript({ target: { tabId: tab.id }, files: [EXTRACT_SCRIPT] });
+    if (!res?.result) throw new Error("page illisible");
+    return res.result;
+  }
+
+  // Bouton « Page » : la barre latérale n'a pas activeTab, il faut l'accès aux sites (demandé depuis le clic).
+  // En popup, l'ouverture par le bouton de la barre d'outils accorde activeTab : rien à demander.
+  ui.btnPage.hidden = mode === "tab";
+  ui.btnPage.addEventListener("click", () => {
+    if (state.pageCtx) return setPageContext(null);
+    const perm =
+      mode === "popup" || !ext()?.permissions?.request
+        ? Promise.resolve(true)
+        : Promise.resolve(ext().permissions.request({ origins: ["<all_urls>"] })).catch(() => false);
+    perm.then(async (ok) => {
+      if (ok === false) return notice("Accès aux pages refusé : le bouton « Page » ne peut pas lire l'onglet. Le menu du clic droit (« Discuter de cette page ») fonctionne sans cette autorisation.", "warn");
+      let page;
+      try {
+        page = await readActivePage();
+      } catch {
+        return notice(UNREADABLE, "warn");
+      }
+      const ctx = makeContext(page);
+      if (!ctx) return notice("Cette page ne contient pas de texte lisible.", "warn");
+      setPageContext(ctx, page);
+      ui.input.focus();
+    });
+  });
+
+  /** Ajoute la page ou la sélection à la collection de navigation (créée au besoin). */
+  async function capture(action, page) {
+    const ctx = makeContext(page, { prefer: action === "capture-page" ? "page" : "selection", limit: CAPTURE_CHAR_LIMIT });
+    if (!ctx) return notice(page?.unreadable ? UNREADABLE : "Rien à ajouter : aucun texte lisible.", "warn");
+    const s = state.cfg.settings;
+    let col = s.ragCaptureCollectionId ? await ragdb.getCollection(s.ragCaptureCollectionId).catch(() => null) : null;
+    let created = false;
+    if (!col) {
+      col = (await ragdb.listCollections()).find((c) => c.name === "Navigation");
+      if (!col) {
+        col = await ragdb.createCollection("Navigation", s.embedding?.providerId && s.embedding?.model ? { ...s.embedding } : null);
+        created = true;
+      }
+      const active = s.ragCollectionIds.includes(col.id) ? s.ragCollectionIds : [...s.ragCollectionIds, col.id];
+      await patchSettings({ ragCaptureCollectionId: col.id, ragCollectionIds: active });
+    }
+    const n = notice(`Ajout de « ${ctx.title} » à la base documentaire…`);
+    try {
+      const embedFn = col.embedding ? await services.getEmbedder(col.embedding) : null;
+      if (col.embedding && !embedFn) throw new Error("le fournisseur d'embeddings de cette collection est introuvable.");
+      const before = ctx.kind === "page" && ctx.url ? (await ragdb.listDocuments(col.id)).some((d) => d.url === ctx.url && d.source === "page") : false;
+      await ragdb.addDocument(
+        col.id,
+        { name: captureName(ctx), text: ctx.text, url: ctx.url, source: ctx.kind },
+        {
+          chunkSize: s.ragChunkSize,
+          overlap: s.ragChunkOverlap,
+          embedder: embedFn ? (t) => embedFn(t) : null,
+          replaceUrl: ctx.kind === "page",
+        }
+      );
+      n.className = "notice ok";
+      n.textContent =
+        `Ajouté à « ${col.name} »${created ? " (collection créée et activée pour vos questions)" : ""} : ${captureName(ctx)}` +
+        (before ? " — version précédente remplacée" : "") +
+        (ctx.truncated ? " — texte tronqué" : "") +
+        ".";
+    } catch (e) {
+      n.className = "notice warn";
+      n.textContent = `Ajout impossible : ${e.message || e}`;
+    }
+  }
+
+  /** Action venue du menu contextuel (déposée par background.js dans storage.session). */
+  async function handlePending(p) {
+    const spec = ACTIONS[p?.action];
+    if (!spec) return;
+    if (spec.capture) return capture(p.action, p);
+    const ctx = makeContext(p, { prefer: spec.needs });
+    if (!ctx) return notice(p.unreadable ? UNREADABLE : spec.needs === "selection" ? "Aucun texte sélectionné." : "Cette page ne contient pas de texte lisible.", "warn");
+    setPageContext(ctx, p);
+    if (!spec.prompt) return ui.input.focus();
+    if (state.running) {
+      ui.input.value = spec.prompt;
+      autosize();
+      return notice("Une réponse est en cours : la demande est prête, envoyez-la quand vous voulez.", "warn");
+    }
+    ui.input.value = spec.prompt;
+    if (!(await send())) {
+      // fournisseur / modèle manquant : la demande reste dans la zone de saisie
+    }
+  }
+
+  let myWindowId = null;
+  async function consumePending() {
+    if (!ext()?.storage?.session || mode === "popup" || (mode === "tab" && ext().sidebarAction)) return;
+    const { pendingAction: p } = await ext().storage.session.get("pendingAction");
+    if (!p || state.lastPendingId === p.id || Date.now() - p.ts > 120000) return;
+    if (p.windowId != null && myWindowId != null && p.windowId !== myWindowId) return;
+    state.lastPendingId = p.id;
+    await ext().storage.session.remove("pendingAction");
+    await handlePending(p);
   }
 
   async function regenerate() {
@@ -1016,6 +1246,69 @@ export async function init() {
     refreshTimer = setTimeout(() => refreshTools(), 300);
   };
 
+  const plural = (n, w) => `${n} ${w}${n > 1 ? "s" : ""}`;
+  function serverCounts(st) {
+    return [plural(st.toolCount, "outil"), st.resourceCount ? plural(st.resourceCount, "ressource") : "", st.promptCount ? plural(st.promptCount, "prompt") : ""].filter(Boolean).join(" · ");
+  }
+
+  /** Prompts MCP : un clic (et ses arguments éventuels) remplit la zone de saisie ; rien n'est envoyé. */
+  function promptsView(prompts) {
+    const wrap = el("div", { class: "prompts" }, el("div", { class: "prompts-head" }, "Prompts proposés par le serveur"));
+    for (const p of prompts) {
+      const row = el("div", { class: "prompt" });
+      const fill = async (args) => {
+        const btn = row.querySelector("button");
+        if (btn) btn.disabled = true;
+        try {
+          const t = await services.registry.getPrompt(p.serverId, p.name, args);
+          if (!t) return notice(`Le prompt « ${p.title} » est vide.`, "warn");
+          ui.input.value = t;
+          autosize();
+          closePanel();
+          ui.input.focus();
+          setStatus(`Prompt « ${p.title} » inséré : relisez-le puis envoyez.`);
+        } catch (e) {
+          notice(`Prompt « ${p.title} » : ${e.message || e}`, "warn");
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      };
+      const head = el(
+        "button",
+        {
+          class: "btn small prompt-btn",
+          type: "button",
+          title: p.description || p.title,
+          onclick: () => {
+            if (!p.arguments.length) return fill({});
+            const open = row.querySelector("form");
+            if (open) return open.remove();
+            const inputs = p.arguments.map((a) => el("input", { type: "text", name: a.name, required: a.required, placeholder: a.description || a.title, "aria-label": a.title }));
+            const form = el(
+              "form",
+              {
+                class: "prompt-form",
+                onsubmit: (e) => {
+                  e.preventDefault();
+                  fill(Object.fromEntries(inputs.map((i) => [i.name, i.value.trim()]).filter(([, v]) => v !== "")));
+                },
+              },
+              ...p.arguments.map((a, i) => el("label", {}, el("span", {}, a.title + (a.required ? " *" : "")), inputs[i])),
+              el("button", { class: "btn small primary", type: "submit" }, "Insérer dans la saisie")
+            );
+            row.append(form);
+            inputs[0]?.focus();
+          },
+        },
+        p.title
+      );
+      row.append(head);
+      if (p.description) row.append(el("div", { class: "hint" }, p.description.slice(0, 160)));
+      wrap.append(row);
+    }
+    return wrap;
+  }
+
   async function buildTools(frag) {
     const s = state.cfg.settings;
     const reg = services.registry;
@@ -1042,9 +1335,11 @@ export async function init() {
       const box = el(
         "div",
         { class: "src" },
-        el("div", { class: "src-head" }, el("span", { class: "grow", title: st.name }, st.name), el("span", { class: `badge ${st.ok ? "ok" : "error"}` }, st.ok ? `${st.toolCount} outil${st.toolCount > 1 ? "s" : ""}` : "erreur"))
+        el("div", { class: "src-head" }, el("span", { class: "grow", title: st.name }, st.name), el("span", { class: `badge ${st.ok ? "ok" : "error"}` }, st.ok ? serverCounts(st) : "erreur"))
       );
       if (!st.ok) box.append(el("div", { class: "err" }, st.error));
+      const prompts = reg.prompts?.().filter((p) => p.serverId === st.id) ?? [];
+      if (prompts.length) box.append(promptsView(prompts));
       for (const t of reg.list().filter((d) => d.sourceId === st.id)) {
         box.append(checkbox(t.name, !disabled.has(t.approvalKey), async (on) => {
           const set = new Set(state.cfg.settings.disabledTools);
@@ -1175,7 +1470,13 @@ export async function init() {
   refreshModelsIfNeeded(currentProvider());
   refreshTools();
 
-  return { state, ui, services, send, stop, newChat, openPanel, refreshTools };
+  myWindowId = (await ext()?.windows?.getCurrent?.().catch(() => null))?.id ?? null;
+  ext()?.storage?.onChanged?.addListener((changes, area) => {
+    if (area === "session" && changes.pendingAction?.newValue) consumePending();
+  });
+  await consumePending().catch(() => {});
+
+  return { state, ui, services, send, stop, newChat, openPanel, refreshTools, handlePending, capture, setPageContext };
 }
 
 if (!globalThis.__AICHAT_NO_AUTOINIT__) init();

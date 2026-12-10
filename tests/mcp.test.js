@@ -283,3 +283,105 @@ test("mcpResultToText : types de contenu", () => {
   assert.equal(mcpResultToText({ structuredContent: { n: 1 } }), '{"n":1}');
   assert.equal(mcpResultToText({}), "");
 });
+
+// ---- Feature 013 : ressources et prompts --------------------------------------------------------------
+
+import { resourceContentsToText, promptToText } from "../lib/mcp.js";
+import { ToolRegistry, formatResources } from "../lib/tools.js";
+
+function richServer({ caps = { tools: {}, resources: {}, prompts: {} } } = {}) {
+  const methods = [];
+  return listen(async (req, res) => {
+    if (req.method === "DELETE") return res.writeHead(200), res.end();
+    const body = await readBody(req);
+    if (body.id === undefined) return res.writeHead(202), res.end();
+    methods.push(body.method);
+    const ok = (result, h = {}) => (res.writeHead(200, { "Content-Type": "application/json", ...h }), res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result })));
+    const p = body.params ?? {};
+    switch (body.method) {
+      case "initialize":
+        return ok({ protocolVersion: "2025-06-18", capabilities: caps, serverInfo: { name: "riche" } }, { "Mcp-Session-Id": "r1" });
+      case "tools/list":
+        return ok({ tools: TOOLS_P1 });
+      case "resources/list":
+        return ok(p.cursor === "2" ? { resources: [{ uri: "file:///logo.png", name: "logo", mimeType: "image/png" }], nextCursor: "2" } : { resources: [{ uri: "doc://contrat", name: "contrat", title: "Contrat cadre", mimeType: "text/markdown", description: "Conditions générales" }], nextCursor: "2" });
+      case "resources/read":
+        if (p.uri === "doc://contrat") return ok({ contents: [{ uri: p.uri, mimeType: "text/markdown", text: "Paiement à 30 jours." }] });
+        if (p.uri === "file:///logo.png") return ok({ contents: [{ uri: p.uri, mimeType: "image/png", blob: "iVBORw0KGgo=" }] });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32002, message: "Ressource introuvable" } }));
+      case "prompts/list":
+        return ok({ prompts: [{ name: "revue", title: "Revue de contrat", description: "Analyse une clause", arguments: [{ name: "clause", description: "Texte de la clause", required: true }, { name: "ton" }] }] });
+      case "prompts/get":
+        return ok({ description: "Revue", messages: [{ role: "user", content: { type: "text", text: `Analyse la clause : ${p.arguments.clause} (ton ${p.arguments.ton ?? "neutre"})` } }, { role: "user", content: { type: "image", mimeType: "image/png", data: "AA" } }] });
+      default:
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "no method" } }));
+    }
+  }).then((srv) => ({ ...srv, methods }));
+}
+
+test("MCP : ressources (pagination, curseur répété ignoré) et prompts, seulement si le serveur les annonce", async () => {
+  const srv = await richServer();
+  try {
+    const c = new McpClient({ url: srv.url + "/mcp" });
+    const res = await c.listResources();
+    assert.deepEqual(res.map((r) => r.uri), ["doc://contrat", "file:///logo.png"], "deux pages, puis arrêt sur le curseur déjà vu");
+    assert.equal((await c.readResource("doc://contrat")).text, "[doc://contrat · text/markdown]\nPaiement à 30 jours.");
+    assert.equal((await c.readResource("file:///logo.png")).text, "[file:///logo.png · image/png] contenu binaire (image/png, 8 octets) — non transmis au modèle.");
+    await assert.rejects(c.readResource("doc://absent"), /introuvable/);
+    const prompts = await c.listPrompts();
+    assert.equal(prompts[0].name, "revue");
+    const g = await c.getPrompt("revue", { clause: "Article 4", ton: 3 });
+    assert.equal(g.text, "Analyse la clause : Article 4 (ton 3)\n\n[image image/png — non reprise]");
+    await c.close();
+  } finally {
+    await srv.close();
+  }
+
+  const bare = await richServer({ caps: { tools: {} } });
+  try {
+    const c = new McpClient({ url: bare.url + "/mcp" });
+    assert.deepEqual(await c.listResources(), []);
+    assert.deepEqual(await c.listPrompts(), []);
+    assert.ok(!bare.methods.includes("resources/list") && !bare.methods.includes("prompts/list"), "aucune requête non annoncée");
+    await c.close();
+  } finally {
+    await bare.close();
+  }
+});
+
+test("registre : ressources MCP exposées au modèle comme outils (liste, lecture), prompts disponibles pour l'interface", async () => {
+  const srv = await richServer();
+  try {
+    const cfg = { mcpServers: [{ id: "s1", name: "Juridique", url: srv.url + "/mcp", enabled: true }], remoteRag: [], settings: { ragCollectionIds: [], maxToolResultChars: 20000 } };
+    const reg = new ToolRegistry({ getConfig: async () => cfg, listCollections: async () => [], ragSearch: async () => ({ results: [], warnings: [] }) });
+    const { tools, status } = await reg.refresh();
+    const names = tools.map((t) => t.wireName);
+    assert.ok(names.includes("Juridique__resources_list") && names.includes("Juridique__resource_read"), names.join());
+    const read = tools.find((t) => t.name === "resource_read");
+    assert.match(read.description, /doc:\/\/contrat \(contrat\)/);
+    assert.deepEqual(read.inputSchema.required, ["uri"]);
+    assert.equal(read.approvalKey, "mcp:s1:resources/read");
+    assert.deepEqual([status[0].toolCount, status[0].resourceCount, status[0].promptCount], [1, 2, 1]);
+
+    assert.match((await reg.call("Juridique__resources_list", {})).text, /^- doc:\/\/contrat — Contrat cadre \(text\/markdown\) : Conditions générales/);
+    assert.equal((await reg.call("Juridique__resource_read", { uri: "doc://contrat" })).text, "[doc://contrat · text/markdown]\nPaiement à 30 jours.");
+    const missing = await reg.call("Juridique__resource_read", {});
+    assert.equal(missing.isError, true);
+
+    const [p] = reg.prompts();
+    assert.deepEqual([p.serverId, p.serverName, p.title, p.arguments.map((a) => [a.name, a.required])], ["s1", "Juridique", "Revue de contrat", [["clause", true], ["ton", false]]]);
+    assert.equal(await reg.getPrompt("s1", "revue", { clause: "Art. 2" }), "Analyse la clause : Art. 2 (ton neutre)\n\n[image image/png — non reprise]");
+    assert.equal(formatResources([]), "Aucune ressource.");
+    await reg.close?.();
+  } finally {
+    await srv.close();
+  }
+});
+
+test("resourceContentsToText / promptToText : contenus variés", () => {
+  assert.equal(resourceContentsToText({ contents: [{ text: "a" }, { uri: "x://b", blob: "AAAA" }] }), "a\n\n[x://b] contenu binaire (type inconnu, 3 octets) — non transmis au modèle.");
+  assert.equal(promptToText({ messages: [{ role: "assistant", content: { type: "text", text: "OK" } }, { role: "user", content: { type: "resource", resource: { uri: "r://1", text: "R" } } }] }), "(Réponse attendue de l'assistant :)\nOK\n\nR");
+  assert.equal(promptToText({}), "");
+});

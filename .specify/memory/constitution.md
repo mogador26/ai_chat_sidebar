@@ -18,13 +18,13 @@ Aucun accès réseau à l'installation. Les permissions d'hôte sont **optionnel
 Chaque fonction est vérifiée par des tests `node:test` qui exécutent le vrai code (pages jsdom + faux serveurs HTTP OpenAI/Anthropic/MCP/RAG/embeddings, `fake-indexeddb`). Un bug corrigé reçoit un test de non-régression. `npm test` et `npm run lint` (web-ext) doivent passer avant toute livraison. Les comportements qui ne se testent pas hors de Firefox (invites de permission, rendu, Android) sont listés comme « non vérifiés automatiquement ».
 
 ### V. Simplicité technique
-Manifest V3, modules ES natifs, aucune étape de build ni bibliothèque d'exécution : le dossier est directement chargeable. Les dépendances de développement sont limitées à l'outillage de test. Toute complexité ajoutée (nouveau format, nouveau transport) doit être justifiée dans `plan.md`.
+Manifest V3, modules ES natifs, aucune étape de build : le dossier est directement chargeable. Pas de bibliothèque d'exécution, **sauf** copie conforme, épinglée et vérifiée par un test (somme de contrôle) d'une bibliothèque reconnue, placée dans `vendor/` avec sa licence, quand la réécrire serait déraisonnable (ex. pdf.js, feature 012). Les dépendances de développement sont limitées à l'outillage de test. Toute complexité ajoutée (nouveau format, nouveau transport) doit être justifiée dans `plan.md`.
 
 ### VI. Interface en français, erreurs actionnables
 Textes d'interface en français. Les erreurs réseau/API disent quoi vérifier (token, URL, CORS/`OLLAMA_ORIGINS`, autorisation d'accès) plutôt que d'exposer une exception brute.
 
 ## Contraintes techniques
-- Firefox ≥ 140 (bureau) ; Android : mode dégradé (chat ouvert dans un onglet), non testé.
+- Firefox ≥ 140 (bureau), vérifié avec l'extension installée dans un vrai Firefox (feature 013) ; Android : mode dégradé (chat ouvert dans un onglet, pas de menu contextuel), vérification manuelle uniquement.
 - CSP `script-src 'self'` ; pas de script distant.
 - Stockage : `storage.local` (configuration, conversations), IndexedDB (RAG). Clés API chiffrées (AES-256-GCM) : clé locale non extractible par défaut, mot de passe principal optionnel (feature 007).
 
@@ -34,4 +34,4 @@ Spec-Driven Development selon [GitHub Spec Kit](https://github.com/github/spec-k
 ## Gouvernance
 Cette constitution prévaut sur les autres pratiques. Un écart doit être consigné dans la section « Suivi de complexité » du `plan.md` concerné. Amendement : modifier ce fichier, incrémenter la version, noter la date.
 
-**Version** : 1.1.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-11-29
+**Version** : 1.2.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-08 (V : bibliothèques embarquées en copie conforme ; contraintes : tests dans un vrai Firefox)

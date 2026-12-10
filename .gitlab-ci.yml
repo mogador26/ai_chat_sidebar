@@ -24,6 +24,34 @@ check:
     - npm test
     - npm run lint
 
+e2e:
+  stage: check
+  needs: []
+  image: mcr.microsoft.com/playwright:v1.63.0-noble # navigateurs Playwright préinstallés (version = @playwright/test)
+  variables:
+    CI: "true"
+  script:
+    - npm run test:e2e
+  artifacts:
+    when: on_failure
+    paths: [playwright-report/, test-results/]
+    expire_in: 14 days
+
+firefox:
+  stage: check
+  needs: []
+  # Extension installée dans un vrai Firefox (WebDriver) ; Firefox et geckodriver viennent de conda-forge
+  script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl bzip2 ca-certificates > /dev/null
+    - sh firefox/install-firefox.sh .firefox | tail -2 > .firefox-env && . ./.firefox-env
+    - npm run test:firefox
+  cache:
+    - key:
+        files: [package-lock.json]
+      paths: [.npm/]
+    - key: firefox-conda
+      paths: [.firefox/]
+
 package:
   stage: package
   needs: [check]
@@ -38,7 +66,7 @@ package:
 
 release:
   stage: release
-  needs: [package]
+  needs: [package, e2e, firefox]
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d/
   script:

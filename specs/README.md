@@ -13,6 +13,10 @@ Constitution : [`.specify/memory/constitution.md`](../.specify/memory/constituti
 | [007-titre-chiffrement](007-titre-chiffrement/spec.md) | Titre configurable, chiffrement des clés API, affichage en clair | Implémentée |
 | [008-envoi-email](008-envoi-email/spec.md) | Envoi d'une réponse par e-mail (messagerie de l'utilisateur) | Implémentée |
 | [009-release-please](009-release-please/spec.md) | Versions et Releases automatiques (release-please), plugin versionné d'après le tag | Implémentée |
+| [010-tests-de-bout-en-bout](010-tests-de-bout-en-bout/spec.md) | Tests de bout en bout Playwright (Chromium + Firefox) avant chaque Release | Implémentée |
+| [011-contexte-de-page-et-menu](011-contexte-de-page-et-menu/spec.md) | Discuter de la page ou de la sélection, menu du clic droit (Expliquer, Résumer, Traduire, Reformuler), ajout à la base documentaire en un clic | Implémentée |
+| [012-import-pdf-office-et-citations](012-import-pdf-office-et-citations/spec.md) | Import PDF / Word / OpenDocument / PowerPoint, citations [n] cliquables vers l'extrait et le document | Implémentée |
+| [013-fiabilite-tests-firefox-et-mcp](013-fiabilite-tests-firefox-et-mcp/spec.md) | Tests avec l'extension installée dans un vrai Firefox, ressources et prompts MCP | Implémentée (CI à confirmer, Android manuel) |
 
 Ces specs sont rédigées après coup : elles décrivent le comportement vérifié par les tests. Les points marqués *non vérifié automatiquement* ou `[À CLARIFIER]` restent ouverts.
 Pour les prochaines évolutions, suivre la méthode décrite dans [`AGENTS.md`](../AGENTS.md) §4 (indépendante de l'outil) : `.specify/scripts/bash/create-new-feature.sh "Titre"`, puis spec → plan → tasks à partir des modèles de `.specify/templates/`. Les outils intégrant Spec Kit peuvent utiliser leurs commandes `speckit.*`, facultatives.

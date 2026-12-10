@@ -340,13 +340,13 @@ test("options : RAG — collection, import de fichiers (texte, HTML, binaire ref
   await app.importDocuments(col.id, [
     { name: "guide.md", size: 10, text: async () => "# Guide\n\nLe turbocompresseur augmente la pression d'admission.\n\n".repeat(3) },
     { name: "page.html", size: 10, text: async () => "<html><head><style>p{}</style><script>alert(1)</script></head><body><h1>Titre</h1><p>Contenu <b>HTML</b> utile</p><p>Deuxième paragraphe</p></body></html>" },
-    { name: "rapport.pdf", size: 10, text: async () => "%PDF" },
+    { name: "rapport.xlsx", size: 10, text: async () => "PK" },
     { name: "bin.dat", size: 10, text: async () => "abc\u0000def" },
     { name: "gros.txt", size: 30 * 1024 * 1024, text: async () => "x" },
   ], ui);
   const results = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li.className]));
-  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.pdf": "error", "bin.dat": "error", "gros.txt": "error" });
-  assert.match(logs.find((li) => li.textContent.startsWith("rapport.pdf")).textContent, /non supporté/);
+  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.xlsx": "error", "bin.dat": "error", "gros.txt": "error" });
+  assert.match(logs.find((li) => li.textContent.startsWith("rapport.xlsx")).textContent, /non pris en charge/);
   assert.match(logs.find((li) => li.textContent.startsWith("bin.dat")).textContent, /binaire/);
   assert.match(logs.find((li) => li.textContent.startsWith("gros.txt")).textContent, /trop volumineux/);
 
@@ -637,4 +637,48 @@ test("options : titre de l'application et protection des clés par mot de passe 
   byText("button", "Déverrouiller").click();
   await waitFor(() => !$(".lock-banner") && /sk-t…3456/.test($(".card[data-id]")?.textContent ?? ""), { label: "déverrouillé" });
   await store.removeMasterPassword();
+});
+
+test("options : RAG — import PDF (numéros de page), Word, OpenDocument ; formats refusés expliqués", async () => {
+  globalThis.__AICHAT_LOAD_PDFJS__ = async () => {
+    const m = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    m.GlobalWorkerOptions.workerSrc = new URL("../node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs", import.meta.url).href;
+    return m;
+  };
+  const app = await boot();
+  await app.show("rag");
+  set($("input[placeholder^='Nom de la nouvelle collection']"), "Bureautique");
+  byText("button", "Créer").click();
+  await waitFor(async () => (await ragdb.listCollections()).length === 1, { label: "collection créée" });
+  const col = (await ragdb.listCollections())[0];
+  const logs = [];
+  const ui = {
+    log: (text, cls = "") => {
+      const li = document.createElement("li");
+      li.className = cls;
+      li.textContent = text;
+      logs.push(li);
+      return li;
+    },
+    progress: () => {},
+  };
+  const fx = (n) => fs.readFileSync(new URL(`./fixtures/${n}`, import.meta.url));
+  const files = ["doc.pdf", "doc.docx", "doc.odt", "scan.pdf", "ancien.doc"].map((name) => {
+    const b = fx(name);
+    return { name, size: b.length, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) };
+  });
+  await app.importDocuments(col.id, files, ui);
+  const byName = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li]));
+  for (const n of ["doc.pdf", "doc.docx", "doc.odt"]) assert.equal(byName[n].className, "ok", byName[n].textContent);
+  assert.equal(byName["scan.pdf"].className, "error");
+  assert.match(byName["scan.pdf"].textContent, /scanné/);
+  assert.equal(byName["ancien.doc"].className, "error");
+  assert.match(byName["ancien.doc"].textContent, /anciens formats/);
+  const names = (await ragdb.listDocuments(col.id)).map((d) => d.name).sort();
+  assert.deepEqual(names, ["doc.docx", "doc.odt", "doc.pdf"]);
+  const hits = await ragdb.search({ collectionIds: [col.id], query: "plaquettes de frein", topK: 5 });
+  const pdfHit = hits.results.find((r) => r.docName === "doc.pdf");
+  assert.ok(pdfHit, JSON.stringify(hits.results));
+  assert.equal(pdfHit.page, 1); // extrait unique : commence page 1 (le découpage par page est testé dans docextract.test.js)
+  delete globalThis.__AICHAT_LOAD_PDFJS__;
 });
