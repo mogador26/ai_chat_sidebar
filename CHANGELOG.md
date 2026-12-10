@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/mogador26/ai_chat_sidebar/compare/v1.5.0...v1.5.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* Merge pull request [#12](https://github.com/mogador26/ai_chat_sidebar/issues/12) from mogador26/fix/ci-ubuntu-24.04 ([0f87b86](https://github.com/mogador26/ai_chat_sidebar/commit/0f87b86a7f96f79bd2ffc3ce8206681f3978d870))
+
 ## [1.5.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.4.4...v1.5.0) (2026-12-10)
 
 
