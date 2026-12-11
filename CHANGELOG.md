@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.6.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.5.1...v1.6.0) (2026-12-11)
+
+
+### Features
+
+* **accessibilite:** audit axe-core bloquant, clavier et lecteurs d'écran ([4057fa4](https://github.com/mogador26/ai_chat_sidebar/commit/4057fa4f3a965407d622aa7b52e1e44293d4b3fa))
+* **assistants:** prompts personnels (commandes /) et assistants ([f8b9717](https://github.com/mogador26/ai_chat_sidebar/commit/f8b971786fb04abf94ccebb143ac7bbea60f701c))
+* **confidentialite:** masquage des données sensibles avant envoi ([a42bd73](https://github.com/mogador26/ai_chat_sidebar/commit/a42bd736347ffb4f4814bd2d7a4e33c6987592f9))
+* **conversations:** compteur de tokens et résumé automatique près de la limite ([1e2e287](https://github.com/mogador26/ai_chat_sidebar/commit/1e2e28786f7e606f3585fa15c271c2fe31314565))
+* données sensibles, historique, prompts et assistants, longues conversations, tableurs, sauvegarde chiffrée, bilan énergie, accessibilité ([d83bbf0](https://github.com/mogador26/ai_chat_sidebar/commit/d83bbf0c2533da5649386095b914e3ee3bec0027))
+* **energie:** bilan énergie et CO₂ cumulé par jour, mois et modèle ([4aa1462](https://github.com/mogador26/ai_chat_sidebar/commit/4aa1462b7d1e709bc91677e7d69085afb7158156))
+* **historique:** recherche plein texte et export Markdown / JSON ([ad34097](https://github.com/mogador26/ai_chat_sidebar/commit/ad3409749ad10c3eeb28c9bb5f4fb21e42042643))
+* Merge pull request [#14](https://github.com/mogador26/ai_chat_sidebar/issues/14) from mogador26/feat/confidentialite-assistants-sauvegarde ([ed1d990](https://github.com/mogador26/ai_chat_sidebar/commit/ed1d990bf1fa78f747510d402a312e1dd4e0ad8c))
+* **rag:** import des tableurs .xlsx et .ods ([b24e50b](https://github.com/mogador26/ai_chat_sidebar/commit/b24e50ba0af5c3f4eca7aa9864b64ce0be1c20b9))
+* **sauvegarde:** sauvegarde et restauration complètes chiffrées ([44e1eb9](https://github.com/mogador26/ai_chat_sidebar/commit/44e1eb9c7343a8c2d4c8b57b8eaad8851f07633f))
+
 ## [1.5.1](https://github.com/mogador26/ai_chat_sidebar/compare/v1.5.0...v1.5.1) (2026-12-10)
 
 
