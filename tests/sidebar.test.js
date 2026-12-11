@@ -1114,3 +1114,38 @@ test("sidebar : assistant choisi en un clic — prompt système, modèle, collec
     await mcp.close();
   }
 });
+
+// ---- Feature 017 : longues conversations ------------------------------------------------------------------
+
+test("sidebar : longue conversation — compteur, résumé des anciens échanges près de la limite, historique complet gardé", async () => {
+  const long = "Détail technique important. ".repeat(120); // ≈ 3 400 caractères ≈ 960 tokens
+  const llm = await llmServer(async (body, n, s) => {
+    if (/Tu résumes une conversation/.test(body.messages[0].content)) return text(s, "Résumé : l'utilisateur parle de freins et de pneus.");
+    text(s, long);
+  });
+  try {
+    const app = await boot({ llm, settings: { contextWindow: 2000, toolsEnabled: false, systemPrompt: "Sois bref." } });
+    for (const q of ["Parle-moi des freins.", "Et des pneus ?", "Et de la batterie ?"]) {
+      const before = app.state.conv?.messages.length ?? 0;
+      submit(app, q);
+      await waitFor(() => !app.state.running && (app.state.conv?.messages.length ?? 0) >= before + 2, { label: q });
+    }
+    assert.equal(app.ui.meter.hidden, false);
+    assert.match(app.ui.meter.textContent, /^≈ .+ \/ 2 k tokens/);
+    const summaryReq = llm.requests.find((r) => /Tu résumes une conversation/.test(r.messages[0].content));
+    assert.ok(summaryReq, "un résumé a été demandé au même fournisseur");
+    assert.match(summaryReq.messages[1].content, /Utilisateur : Parle-moi des freins\./);
+    const last = llm.requests.at(-1);
+    assert.match(last.messages[1].content, /^\[Résumé des échanges précédents/);
+    assert.match(last.messages[1].content, /freins et de pneus/);
+    assert.equal(last.messages.at(-1).content, "Et de la batterie ?");
+    assert.ok(!last.messages.some((m) => m.content === "Parle-moi des freins."), "anciens messages remplacés par le résumé");
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.equal(saved.messages.length, 6, "historique complet conservé");
+    assert.ok(saved.summary.upTo > 0);
+    assert.match($(".summary-note summary").textContent, /résumés pour le modèle/);
+    assert.ok([...document.querySelectorAll(".notice")].some((n) => /premiers messages ont été résumés/.test(n.textContent)));
+  } finally {
+    await llm.close();
+  }
+});

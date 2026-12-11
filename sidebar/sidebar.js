@@ -2,13 +2,14 @@
 import { el, clear, icon, hydrateIcons, sleep } from "../lib/dom.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import * as store from "../lib/storage.js";
-import { listModelsDetailed, describeError, LLMError, kindOf, chatModels } from "../lib/llm.js";
+import { listModelsDetailed, describeError, LLMError, kindOf, chatModels, chat } from "../lib/llm.js";
 import * as ragdb from "../lib/ragdb.js";
 import { createServices } from "../lib/services.js";
 import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { estimateTokens, conversationTokens, contextWindow, planCompaction, buildView, summaryRequest, formatTokens } from "../lib/context.js";
 import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings } from "../lib/assistants.js";
 import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
 import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider } from "../lib/redact.js";
@@ -60,6 +61,7 @@ export async function init() {
     contextSlot: $("context-slot"),
     redactSlot: $("redact-slot"),
     assistant: $("assistant"),
+    meter: $("ctx-meter"),
     slashMenu: $("slash-menu"),
     btnPage: $("btn-page"),
   };
@@ -210,6 +212,7 @@ export async function init() {
     }
     ui.modelCustom.hidden = true;
     await commitModel(ui.model.value);
+    updateMeter();
   });
   ui.modelCustom.addEventListener("keydown", async (e) => {
     if (e.key === "Escape") {
@@ -719,7 +722,28 @@ export async function init() {
     state.toolViews.clear();
     const msgs = state.conv?.messages ?? [];
     if (!msgs.length) return renderWelcome();
-    for (const m of msgs) {
+    const sum = state.conv.summary;
+    msgs.forEach((m, i) => {
+      if (sum?.upTo === i)
+        ui.messages.append(
+          el(
+            "details",
+            { class: "summary-note" },
+            el("summary", {}, `📝 Les ${i} messages ci-dessus sont résumés pour le modèle (limite de contexte)`),
+            el("div", { class: "summary-body" }, sum.text)
+          )
+        );
+      renderMessage(m);
+    });
+    for (const v of state.toolViews.values()) if (v.status === "pending") v.setStatus("error", "interrompu");
+    refreshActions();
+    state.stick = true;
+    scrollDown();
+    updateMeter();
+  }
+
+  function renderMessage(m) {
+    {
       if (m.role === "user") userBubble(m);
       else if (m.role === "assistant") {
         const v = assistantView();
@@ -730,10 +754,6 @@ export async function init() {
         if (m.energy?.wh && state.cfg.settings.showEnergy !== false) v.setEnergy(m.energy);
       } else if (m.role === "tool") state.toolViews.get(m.toolCallId)?.setResult(m.content, m.isError);
     }
-    for (const v of state.toolViews.values()) if (v.status === "pending") v.setStatus("error", "interrompu");
-    refreshActions();
-    state.stick = true;
-    scrollDown();
   }
 
   // ---- Persistance --------------------------------------------------------------------------------
@@ -742,6 +762,7 @@ export async function init() {
   const save = () =>
     (saving = saving
       .then(async () => {
+        updateMeter();
         if (!state.conv) return;
         await store.saveConversation(state.conv);
         await store.setLastConversationId(state.conv.id);
@@ -838,6 +859,7 @@ export async function init() {
         : null;
     try {
       await Promise.race([state.toolsReady, sleep(2500)]); // ne pas bloquer si un serveur MCP est lent
+      await maybeCompact(provider, model, settings);
       await runAgent({
         provider,
         model,
@@ -851,6 +873,7 @@ export async function init() {
           await patchSettings({ approvedTools: [...new Set([...state.cfg.settings.approvedTools, key])] });
         },
         retrieve,
+        summary: state.conv.summary,
       });
     } catch (e) {
       if (e instanceof LLMError && e.status === 429) showRateLimit(e, provider);
@@ -861,6 +884,53 @@ export async function init() {
       refreshActions();
       await save();
     }
+  }
+
+  // ---- Longues conversations (feature 017) -------------------------------------------------------------
+
+  /** Taille fixe ajoutée à chaque requête : prompt système et description des outils. */
+  function overheadTokens(settings) {
+    const tools = settings.toolsEnabled ? services.registry.list() : [];
+    return estimateTokens(settings.systemPrompt) + estimateTokens(JSON.stringify(tools.map((t) => [t.wireName, t.description, t.inputSchema])));
+  }
+
+  /** Résume les anciens échanges si la conversation approche la limite du modèle (même fournisseur). */
+  async function maybeCompact(provider, model, settings) {
+    const conv = state.conv;
+    if (!conv || settings.autoCompact === false) return;
+    const window = contextWindow(model, settings);
+    const plan = planCompaction(conv.messages, { window, threshold: settings.compactThreshold ?? 0.8, overhead: overheadTokens(settings) });
+    if (!plan) return;
+    if (plan.cut > (conv.summary?.upTo ?? 0)) {
+      setStatus("Conversation longue : résumé des premiers échanges…");
+      const prev = conv.summary ?? null;
+      const req = summaryRequest(conv.messages, prev?.upTo ?? 0, plan.cut, prev, { window });
+      const res = await chat({ provider, model, messages: req.messages, system: req.system, maxTokens: 1500, signal: state.abort?.signal });
+      if (res.aborted || !res.content?.trim()) throw new Error("Résumé des anciens échanges interrompu.");
+      conv.summary = { text: res.content.trim(), upTo: plan.cut, at: Date.now(), model };
+      renderConversation();
+      notice(`Conversation longue (≈ ${formatTokens(plan.total)} tokens pour une limite de ${formatTokens(window)}) : les ${plan.cut} premiers messages ont été résumés pour le modèle. Ils restent affichés ici.`);
+      await save();
+      setStatus("Génération en cours…");
+    }
+    if (plan.tooBig) notice(`Le dernier message est très long (≈ ${formatTokens(conversationTokens(conv.messages.slice(plan.cut)))} tokens) pour la limite du modèle (${formatTokens(window)}) : la réponse risque d'échouer. Raccourcissez-le ou choisissez un modèle à plus grande fenêtre.`, "warn");
+  }
+
+  /** Compteur : taille estimée de ce qui part au modèle / limite du modèle. */
+  function updateMeter() {
+    const model = getModel();
+    if (!state.conv?.messages.length || !model) {
+      ui.meter.hidden = true;
+      return;
+    }
+    const settings = effectiveSettings(state.cfg.settings);
+    const window = contextWindow(model, settings);
+    const used = conversationTokens(buildView(state.conv.messages, state.conv.summary)) + overheadTokens(settings);
+    const ratio = used / window;
+    ui.meter.hidden = false;
+    ui.meter.textContent = `≈ ${formatTokens(used)} / ${formatTokens(window)} tokens${state.conv.summary ? " · résumé actif" : ""}`;
+    ui.meter.title = `Taille estimée de la conversation envoyée au modèle (≈ 1 token pour 3,5 caractères) et limite de contexte de « ${model} ». Au-delà de ${Math.round((settings.compactThreshold ?? 0.8) * 100)} %, les anciens échanges sont résumés.`;
+    ui.meter.classList.toggle("warn", ratio > (settings.compactThreshold ?? 0.8));
   }
 
   /** Relance le tour avec le fournisseur / modèle *actuels* (le token a pu être corrigé entre-temps). */

@@ -196,3 +196,11 @@ mark.unmasked { background: transparent; border-bottom: 1px dashed currentColor;
 #slash-menu li.active, #slash-menu li:hover { background: var(--accent-bg, rgba(127,127,127,.18)); }
 #slash-menu .slash-name { font-family: monospace; font-weight: 600; }
 #slash-menu .slash-title { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Longues conversations (feature 017) */
+.status-row { display: flex; align-items: baseline; gap: 8px; }
+.status-row #status { flex: 1; min-width: 0; }
+#ctx-meter { font-size: 11px; color: var(--muted); white-space: nowrap; }
+#ctx-meter.warn { color: var(--warn, #b45309); font-weight: 600; }
+.summary-note { margin: 6px 0; font-size: 12px; color: var(--muted); border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); padding: 4px 0; }
+.summary-body { white-space: pre-wrap; padding: 4px 0; }

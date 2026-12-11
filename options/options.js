@@ -1425,6 +1425,10 @@ export async function init() {
             el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: setPw }, "Protéger par mot de passe"))
           );
 
+    // ---- Longues conversations (feature 017) ----
+    const compactOn = check("Résumer automatiquement les anciens échanges à l'approche de la limite (80 %)", s.autoCompact !== false);
+    compactOn.input.addEventListener("change", () => saved({ autoCompact: compactOn.input.checked }));
+
     // ---- Données sensibles (feature 014) ----
     const redactMode = el(
       "select",
@@ -1480,6 +1484,13 @@ export async function init() {
       msg,
       el("h3", {}, "Comportement du modèle"),
       el("div", { class: "grid" }, field("Prompt système", sys, "Instructions envoyées au début de chaque conversation.", "span2"), numberField("Température", "temperature", { min: 0, max: 2, step: 0.1, nullable: true, hint: "Vide = valeur par défaut du serveur. Certains modèles de raisonnement refusent ce paramètre." }), numberField("Longueur max. de réponse (API Anthropic)", "maxTokens", { min: 256, max: 128000, step: 256, hint: "Paramètre obligatoire pour Anthropic ; ignoré pour les API compatibles OpenAI." })),
+      el("h3", {}, "Longues conversations"),
+      el(
+        "div",
+        { class: "grid" },
+        el("div", { class: "span2" }, compactOn.row),
+        numberField("Limite de contexte imposée (tokens)", "contextWindow", { min: 0, max: 2000000, step: 1000, hint: "0 = limite connue du modèle (Claude 200 k, GPT-4o 128 k, Mistral 128 k…), sinon 32 000. Le résumé est demandé au même fournisseur que la conversation." })
+      ),
       el("h3", {}, "Données sensibles"),
       el(
         "div",
