@@ -74,7 +74,8 @@ function mcpServer() {
   const calls = [];
   return listen(async (req, res) => {
     const body = await readBody(req);
-    if (body.id === undefined) {
+    if (!body || body.id === undefined) {
+      // notification, ou DELETE de fin de session (serveur retiré par un assistant)
       res.writeHead(202);
       return res.end();
     }
@@ -331,14 +332,14 @@ test("sidebar : historique (ouvrir, rechercher, supprimer) et nouvelle conversat
     const search = $("#panel input[type=search]");
     search.value = "première";
     search.dispatchEvent(new dom.window.Event("input"));
-    assert.equal($$(".conv").length, 1);
+    await waitFor(() => $$(".conv").length === 1, { label: "recherche" });
     $(".conv-open").click();
     await waitFor(() => $("#panel").hidden, { label: "panneau fermé" });
     assert.equal($(".msg.user .bubble").textContent, "première question");
 
     app.openPanel("history");
     await waitFor(() => $$(".conv").length === 2);
-    $$(".conv .iconbtn")[1].click(); // supprime "première question" (conversation courante)
+    $$(".conv")[1].querySelector("[title=Supprimer]").click(); // supprime "première question" (conversation courante)
     await waitFor(async () => (await store.listConversations()).length === 1, { label: "suppression" });
     await waitFor(() => $(".welcome"), { label: "retour à l'accueil" });
   } finally {
@@ -952,5 +953,224 @@ test("sidebar : prompts MCP dans le panneau Outils (formulaire d'arguments → z
   } finally {
     await llm.close();
     await mcp.close();
+  }
+});
+
+// ---- Feature 014 : masquage des données sensibles ------------------------------------------------------
+
+test("sidebar : données sensibles — bandeau avant envoi, marqueurs envoyés, valeurs réaffichées, annulation, mode auto", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, n === 1 ? "Je contacte [E-MAIL 1] au sujet de [IBAN 1]." : "OK."));
+  try {
+    const app = await boot({ llm, settings: { redactExemptLocal: false } });
+    // Annuler : rien ne part, la saisie est conservée
+    submit(app, "Écris à jean@exemple.fr");
+    await waitFor(() => !app.ui.redactSlot.hidden, { label: "bandeau" });
+    assert.match(app.ui.redactSlot.textContent, /1 adresse e-mail/);
+    [...app.ui.redactSlot.querySelectorAll("button")].find((b) => b.textContent === "Annuler").click();
+    await waitFor(() => app.ui.redactSlot.hidden, { label: "fermé" });
+    assert.equal(llm.requests.length, 0);
+    assert.equal(app.ui.input.value, "Écris à jean@exemple.fr");
+
+    // Masquer et envoyer
+    submit(app, "Écris à jean@exemple.fr pour le virement FR76 3000 6000 0112 3456 7890 189");
+    await waitFor(() => !app.ui.redactSlot.hidden, { label: "bandeau 2" });
+    assert.match(app.ui.redactSlot.textContent, /1 adresse e-mail, 1 IBAN/);
+    app.ui.redactSlot.querySelector("button.primary").click();
+    await waitFor(() => llm.requests.length === 1 && !app.state.running, { label: "envoi" });
+    const sent = JSON.stringify(llm.requests[0].messages);
+    assert.ok(!sent.includes("jean@exemple.fr") && !sent.includes("FR76"), sent);
+    assert.match(sent, /Écris à \[E-MAIL 1\] pour le virement \[IBAN 1\]/);
+    assert.equal($(".msg.user .bubble").firstChild.textContent, "Écris à jean@exemple.fr pour le virement FR76 3000 6000 0112 3456 7890 189");
+    assert.match($(".msg.user .redacted-ref").textContent, /2 donnée\(s\) masquée\(s\)/);
+    const marks = $$(".msg.assistant mark.unmasked").map((m) => m.textContent);
+    assert.deepEqual(marks, ["jean@exemple.fr", "FR76 3000 6000 0112 3456 7890 189"]);
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.equal(saved.redactions["[E-MAIL 1]"], "jean@exemple.fr");
+
+    // Mode automatique : même marqueur pour la même valeur, sans question
+    await store.saveSettings({ redactMode: "auto" });
+    app.state.cfg = await store.loadConfig();
+    submit(app, "Relance JEAN@exemple.fr");
+    await waitFor(() => llm.requests.length === 2 && !app.state.running, { label: "envoi auto" });
+    assert.equal(llm.requests[1].messages.at(-1).content, "Relance [E-MAIL 1]");
+    assert.equal(app.ui.redactSlot.hidden, true);
+  } finally {
+    await llm.close();
+  }
+});
+
+// ---- Feature 015 : historique — recherche plein texte et export --------------------------------------
+
+test("sidebar : historique — recherche dans les réponses (sans accents), extrait, export Markdown et JSON", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, n === 1 ? "La crème brûlée se caramélise au chalumeau." : "Les plaquettes s'usent."));
+  const downloads = [];
+  const origCreate = URL.createObjectURL;
+  URL.createObjectURL = (blob) => (downloads.push(blob), `blob:test/${downloads.length}`);
+  try {
+    const app = await boot({ llm });
+    submit(app, "Dessert ?");
+    await waitFor(() => !app.state.running && /crème/.test(lastAssistantText()));
+    await app.newChat();
+    submit(app, "Freins ?");
+    await waitFor(() => !app.state.running && /plaquettes/.test(lastAssistantText()));
+    app.openPanel("history");
+    await waitFor(() => $$(".conv").length === 2);
+    const search = $("#panel input[type=search]");
+    search.value = "CHALUMEAU creme";
+    search.dispatchEvent(new dom.window.Event("input"));
+    await waitFor(() => $$(".conv").length === 1, { label: "recherche plein texte" });
+    assert.equal($(".conv-title").textContent, "Dessert ?");
+    assert.match($(".conv-snippet").textContent, /chalumeau/);
+    assert.match($("#panel [role=status]").textContent, /1 conversation/);
+
+    $(".conv [title='Exporter en Markdown']").click();
+    await waitFor(() => downloads.length === 1, { label: "export md" });
+    const md = await downloads[0].text();
+    assert.match(md, /^# Dessert \?\n/);
+    assert.match(md, /## Assistant \(m1\)\n\nLa crème brûlée/);
+
+    [...$$("#panel button")].find((b) => /Exporter tout/.test(b.textContent)).click();
+    await waitFor(() => downloads.length === 2, { label: "export json" });
+    const j = JSON.parse(await downloads[1].text());
+    assert.equal(j.format, "ai-chat-sidebar-conversations");
+    assert.equal(j.conversations.length, 2);
+  } finally {
+    URL.createObjectURL = origCreate;
+    await llm.close();
+  }
+});
+
+// ---- Feature 016 : commandes / et assistants -------------------------------------------------------------
+
+test("sidebar : commandes / au clavier (filtre, ↓, Entrée), {saisie}, « /commande texte » + Entrée insère sans envoyer", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const app = await boot({ llm });
+    const type = (v) => {
+      app.ui.input.value = v;
+      app.ui.input.dispatchEvent(new dom.window.Event("input"));
+    };
+    const key = (k) => app.ui.input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    type("/");
+    assert.equal(app.ui.slashMenu.hidden, false);
+    assert.deepEqual($$("#slash-menu .slash-name").map((n) => n.textContent), ["/resume", "/traduire", "/corriger", "/mail"]);
+    assert.equal(app.ui.input.getAttribute("aria-activedescendant"), "slash-0");
+    type("/tr");
+    assert.deepEqual($$("#slash-menu .slash-name").map((n) => n.textContent), ["/traduire"]);
+    type("/");
+    key("ArrowDown");
+    key("ArrowDown");
+    key("ArrowDown");
+    assert.equal($("#slash-menu [aria-selected=true] .slash-name").textContent, "/mail");
+    key("Enter");
+    assert.equal(app.ui.slashMenu.hidden, true);
+    assert.match(app.ui.input.value, /^Rédige un e-mail professionnel/);
+    assert.equal(llm.requests.length, 0, "rien n'est envoyé");
+
+    type("/traduire Good morning");
+    key("Enter");
+    assert.equal(app.ui.input.value, "Traduis en français, en gardant la mise en forme :\n\nGood morning");
+    assert.equal(llm.requests.length, 0);
+    key("Escape");
+  } finally {
+    await llm.close();
+  }
+});
+
+test("sidebar : assistant choisi en un clic — prompt système, modèle, collections et serveurs MCP appliqués", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Réponse."));
+  const mcp = await mcpServer();
+  try {
+    const app = await boot({
+      llm,
+      mcp,
+      settings: {
+        systemPrompt: "Défaut.",
+        assistants: [
+          { id: "a1", name: "Juriste", emoji: "⚖️", systemPrompt: "Tu es juriste.", providerId: "p1", model: "m2", ragCollectionIds: null, webSearch: "inherit", mcpServerIds: [] },
+        ],
+      },
+    });
+    assert.equal(app.ui.assistant.hidden, false);
+    assert.deepEqual([...app.ui.assistant.options].map((o) => o.textContent), ["⚙️ Par défaut", "⚖️ Juriste"]);
+    submit(app, "Q1");
+    await waitFor(() => llm.requests.length === 1 && !app.state.running, { label: "tour 1" });
+    assert.match(llm.requests[0].messages[0].content, /^Défaut\./);
+    assert.ok(llm.requests[0].tools?.length, "outils MCP disponibles par défaut");
+
+    app.ui.assistant.value = "a1";
+    app.ui.assistant.dispatchEvent(new dom.window.Event("change"));
+    await waitFor(() => app.ui.model.value === "m2", { label: "modèle de l'assistant" });
+    await waitFor(async () => (await app.services.registry.refresh()).tools.every((t) => !t.kind.startsWith("mcp")), { label: "serveurs MCP filtrés" });
+    submit(app, "Q2");
+    await waitFor(() => llm.requests.length === 2 && !app.state.running, { label: "tour 2" });
+    assert.match(llm.requests[1].messages[0].content, /^Tu es juriste\./);
+    assert.equal(llm.requests[1].model, "m2");
+    assert.ok(!(llm.requests[1].tools ?? []).some((t) => t.function.name.startsWith("Mock__")), "aucun outil du serveur MCP exclu");
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.equal(saved.assistantId, "a1");
+  } finally {
+    await llm.close();
+    await mcp.close();
+  }
+});
+
+// ---- Feature 017 : longues conversations ------------------------------------------------------------------
+
+test("sidebar : longue conversation — compteur, résumé des anciens échanges près de la limite, historique complet gardé", async () => {
+  const long = "Détail technique important. ".repeat(120); // ≈ 3 400 caractères ≈ 960 tokens
+  const llm = await llmServer(async (body, n, s) => {
+    if (/Tu résumes une conversation/.test(body.messages[0].content)) return text(s, "Résumé : l'utilisateur parle de freins et de pneus.");
+    text(s, long);
+  });
+  try {
+    const app = await boot({ llm, settings: { contextWindow: 2000, toolsEnabled: false, systemPrompt: "Sois bref." } });
+    for (const q of ["Parle-moi des freins.", "Et des pneus ?", "Et de la batterie ?"]) {
+      const before = app.state.conv?.messages.length ?? 0;
+      submit(app, q);
+      await waitFor(() => !app.state.running && (app.state.conv?.messages.length ?? 0) >= before + 2, { label: q });
+    }
+    assert.equal(app.ui.meter.hidden, false);
+    assert.match(app.ui.meter.textContent, /^≈ .+ \/ 2 k tokens/);
+    const summaryReq = llm.requests.find((r) => /Tu résumes une conversation/.test(r.messages[0].content));
+    assert.ok(summaryReq, "un résumé a été demandé au même fournisseur");
+    assert.match(summaryReq.messages[1].content, /Utilisateur : Parle-moi des freins\./);
+    const last = llm.requests.at(-1);
+    assert.match(last.messages[1].content, /^\[Résumé des échanges précédents/);
+    assert.match(last.messages[1].content, /freins et de pneus/);
+    assert.equal(last.messages.at(-1).content, "Et de la batterie ?");
+    assert.ok(!last.messages.some((m) => m.content === "Parle-moi des freins."), "anciens messages remplacés par le résumé");
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.equal(saved.messages.length, 6, "historique complet conservé");
+    assert.ok(saved.summary.upTo > 0);
+    assert.match($(".summary-note summary").textContent, /résumés pour le modèle/);
+    assert.ok([...document.querySelectorAll(".notice")].some((n) => /premiers messages ont été résumés/.test(n.textContent)));
+  } finally {
+    await llm.close();
+  }
+});
+
+// ---- Feature 020 : bilan énergie cumulé -------------------------------------------------------------------
+
+test("sidebar : chaque estimation de réponse alimente le journal local, qui survit à la suppression de la conversation", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Une réponse de quelques mots."));
+  try {
+    const app = await boot({ llm, settings: { showEnergy: true } });
+    await store.saveEnergyLog({ version: 1, days: {} });
+    submit(app, "Bonjour");
+    await waitFor(() => !app.state.running && $(".energy"), { label: "bilan affiché" });
+    const log = await waitFor(async () => {
+      const l = await store.loadEnergyLog();
+      return Object.keys(l.days).length ? l : null;
+    }, { label: "journal" });
+    const [day] = Object.values(log.days);
+    const [entry] = Object.entries(day);
+    assert.equal(entry[0], "Mock · m1");
+    assert.equal(entry[1].n, 1);
+    assert.ok(entry[1].wh > 0);
+    await store.deleteAllConversations();
+    assert.equal(Object.keys((await store.loadEnergyLog()).days).length, 1);
+  } finally {
+    await llm.close();
   }
 });

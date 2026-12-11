@@ -2,13 +2,17 @@
 import { el, clear, icon, hydrateIcons, sleep } from "../lib/dom.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import * as store from "../lib/storage.js";
-import { listModelsDetailed, describeError, LLMError, kindOf, chatModels } from "../lib/llm.js";
+import { listModelsDetailed, describeError, LLMError, kindOf, chatModels, chat } from "../lib/llm.js";
 import * as ragdb from "../lib/ragdb.js";
 import { createServices } from "../lib/services.js";
 import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { estimateTokens, conversationTokens, contextWindow, planCompaction, buildView, summaryRequest, formatTokens } from "../lib/context.js";
+import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings } from "../lib/assistants.js";
+import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
+import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider } from "../lib/redact.js";
 import { ACTIONS, EXTRACT_SCRIPT, makeContext, contextLabel, composeUserContent, captureName, CAPTURE_CHAR_LIMIT } from "../lib/pagecontext.js";
 import { ZONES, ENERGY_METHODS, SAEF_CLASSES, analogies, formatWh, formatG, formatRange, sumReports } from "../lib/energy.js";
 
@@ -55,6 +59,10 @@ export async function init() {
     appTitle: $("app-title"),
     lockSlot: $("lock-slot"),
     contextSlot: $("context-slot"),
+    redactSlot: $("redact-slot"),
+    assistant: $("assistant"),
+    meter: $("ctx-meter"),
+    slashMenu: $("slash-menu"),
     btnPage: $("btn-page"),
   };
   const services = createServices();
@@ -204,6 +212,7 @@ export async function init() {
     }
     ui.modelCustom.hidden = true;
     await commitModel(ui.model.value);
+    updateMeter();
   });
   ui.modelCustom.addEventListener("keydown", async (e) => {
     if (e.key === "Escape") {
@@ -347,6 +356,7 @@ export async function init() {
           : el("span", { class: "ctx-ref" }, label)
       );
     }
+    if (msg.redacted) bubble.append(el("span", { class: "ctx-ref redacted-ref", title: "Ces valeurs ont été remplacées par des marqueurs dans ce qui a été envoyé au fournisseur." }, `🛡️ ${msg.redacted} donnée(s) masquée(s) à l'envoi`));
     const node = el("div", { class: "msg user" }, bubble);
     ui.messages.append(node);
     scrollDown();
@@ -447,6 +457,7 @@ export async function init() {
       }
       body.replaceChildren(renderMarkdown(split.text, document));
       if (sources && !live) linkCitations(body, sources, sourcesSlot);
+      if (!live) unmaskIn(body);
       body.classList.toggle("typing", live && !!split.text);
       root.classList.toggle("empty", !split.text && !r && !calls.children.length);
       scrollDown();
@@ -636,7 +647,7 @@ export async function init() {
         nums.forEach((x, i) => {
           if (i) frag.append(", ");
           const src = list.find((y) => y.n === x);
-          frag.append(el("button", { class: "cite", type: "button", title: sourceLabel(src), "data-n": String(x), onclick: () => openSource(slot, x) }, String(x)));
+          frag.append(el("button", { class: "cite", type: "button", title: sourceLabel(src), "aria-label": `Source ${x} : ${sourceLabel(src)}`, "data-n": String(x), onclick: () => openSource(slot, x) }, String(x)));
         });
         frag.append("]");
         last = m.index + m[0].length;
@@ -711,7 +722,28 @@ export async function init() {
     state.toolViews.clear();
     const msgs = state.conv?.messages ?? [];
     if (!msgs.length) return renderWelcome();
-    for (const m of msgs) {
+    const sum = state.conv.summary;
+    msgs.forEach((m, i) => {
+      if (sum?.upTo === i)
+        ui.messages.append(
+          el(
+            "details",
+            { class: "summary-note" },
+            el("summary", {}, `📝 Les ${i} messages ci-dessus sont résumés pour le modèle (limite de contexte)`),
+            el("div", { class: "summary-body" }, sum.text)
+          )
+        );
+      renderMessage(m);
+    });
+    for (const v of state.toolViews.values()) if (v.status === "pending") v.setStatus("error", "interrompu");
+    refreshActions();
+    state.stick = true;
+    scrollDown();
+    updateMeter();
+  }
+
+  function renderMessage(m) {
+    {
       if (m.role === "user") userBubble(m);
       else if (m.role === "assistant") {
         const v = assistantView();
@@ -722,10 +754,6 @@ export async function init() {
         if (m.energy?.wh && state.cfg.settings.showEnergy !== false) v.setEnergy(m.energy);
       } else if (m.role === "tool") state.toolViews.get(m.toolCallId)?.setResult(m.content, m.isError);
     }
-    for (const v of state.toolViews.values()) if (v.status === "pending") v.setStatus("error", "interrompu");
-    refreshActions();
-    state.stick = true;
-    scrollDown();
   }
 
   // ---- Persistance --------------------------------------------------------------------------------
@@ -734,6 +762,7 @@ export async function init() {
   const save = () =>
     (saving = saving
       .then(async () => {
+        updateMeter();
         if (!state.conv) return;
         await store.saveConversation(state.conv);
         await store.setLastConversationId(state.conv.id);
@@ -790,6 +819,7 @@ export async function init() {
         notice(ev.message, "warn");
         break;
       case "energy": {
+        store.recordEnergy(ev.report); // bilan cumulé (feature 020)
         const v = (ev.message && viewByMsg.get(ev.message)) || current;
         if (v?.root.isConnected) v.setEnergy(ev.report);
         save();
@@ -810,6 +840,11 @@ export async function init() {
     clear(ui.send).append(icon(b ? "stop" : "send"), el("span", { class: "sr" }, b ? "Arrêter" : "Envoyer"));
     ui.send.title = b ? "Arrêter (Échap)" : "Envoyer (Entrée)";
     ui.send.classList.toggle("stop", b);
+    ui.messages.setAttribute("aria-busy", String(b));
+    // Annonce sobre pour les lecteurs d'écran (pas de lecture jeton par jeton du flux)
+    const sr = document.getElementById("sr-announce");
+    if (sr && state.announced !== b) sr.textContent = b ? "Réponse en cours…" : state.announced === undefined ? "" : "Réponse terminée.";
+    state.announced = b;
     setStatus(b ? "Génération en cours…" : "");
     if (b) for (const x of ui.messages.querySelectorAll(".regen")) x.remove();
   }
@@ -823,13 +858,14 @@ export async function init() {
     clearRateLimit();
     setBusy(true);
     state.abort = new AbortController();
-    const settings = state.cfg.settings;
+    const settings = effectiveSettings(state.cfg.settings); // assistant actif (feature 016)
     const retrieve =
       settings.ragAutoInject && settings.ragCollectionIds.length
         ? (q) => services.ragSearch({ collectionIds: settings.ragCollectionIds, query: q, topK: settings.ragTopK })
         : null;
     try {
       await Promise.race([state.toolsReady, sleep(2500)]); // ne pas bloquer si un serveur MCP est lent
+      await maybeCompact(provider, model, settings);
       await runAgent({
         provider,
         model,
@@ -843,6 +879,7 @@ export async function init() {
           await patchSettings({ approvedTools: [...new Set([...state.cfg.settings.approvedTools, key])] });
         },
         retrieve,
+        summary: state.conv.summary,
       });
     } catch (e) {
       if (e instanceof LLMError && e.status === 429) showRateLimit(e, provider);
@@ -853,6 +890,53 @@ export async function init() {
       refreshActions();
       await save();
     }
+  }
+
+  // ---- Longues conversations (feature 017) -------------------------------------------------------------
+
+  /** Taille fixe ajoutée à chaque requête : prompt système et description des outils. */
+  function overheadTokens(settings) {
+    const tools = settings.toolsEnabled ? services.registry.list() : [];
+    return estimateTokens(settings.systemPrompt) + estimateTokens(JSON.stringify(tools.map((t) => [t.wireName, t.description, t.inputSchema])));
+  }
+
+  /** Résume les anciens échanges si la conversation approche la limite du modèle (même fournisseur). */
+  async function maybeCompact(provider, model, settings) {
+    const conv = state.conv;
+    if (!conv || settings.autoCompact === false) return;
+    const window = contextWindow(model, settings);
+    const plan = planCompaction(conv.messages, { window, threshold: settings.compactThreshold ?? 0.8, overhead: overheadTokens(settings) });
+    if (!plan) return;
+    if (plan.cut > (conv.summary?.upTo ?? 0)) {
+      setStatus("Conversation longue : résumé des premiers échanges…");
+      const prev = conv.summary ?? null;
+      const req = summaryRequest(conv.messages, prev?.upTo ?? 0, plan.cut, prev, { window });
+      const res = await chat({ provider, model, messages: req.messages, system: req.system, maxTokens: 1500, signal: state.abort?.signal });
+      if (res.aborted || !res.content?.trim()) throw new Error("Résumé des anciens échanges interrompu.");
+      conv.summary = { text: res.content.trim(), upTo: plan.cut, at: Date.now(), model };
+      renderConversation();
+      notice(`Conversation longue (≈ ${formatTokens(plan.total)} tokens pour une limite de ${formatTokens(window)}) : les ${plan.cut} premiers messages ont été résumés pour le modèle. Ils restent affichés ici.`);
+      await save();
+      setStatus("Génération en cours…");
+    }
+    if (plan.tooBig) notice(`Le dernier message est très long (≈ ${formatTokens(conversationTokens(conv.messages.slice(plan.cut)))} tokens) pour la limite du modèle (${formatTokens(window)}) : la réponse risque d'échouer. Raccourcissez-le ou choisissez un modèle à plus grande fenêtre.`, "warn");
+  }
+
+  /** Compteur : taille estimée de ce qui part au modèle / limite du modèle. */
+  function updateMeter() {
+    const model = getModel();
+    if (!state.conv?.messages.length || !model) {
+      ui.meter.hidden = true;
+      return;
+    }
+    const settings = effectiveSettings(state.cfg.settings);
+    const window = contextWindow(model, settings);
+    const used = conversationTokens(buildView(state.conv.messages, state.conv.summary)) + overheadTokens(settings);
+    const ratio = used / window;
+    ui.meter.hidden = false;
+    ui.meter.textContent = `≈ ${formatTokens(used)} / ${formatTokens(window)} tokens${state.conv.summary ? " · résumé actif" : ""}`;
+    ui.meter.title = `Taille estimée de la conversation envoyée au modèle (≈ 1 token pour 3,5 caractères) et limite de contexte de « ${model} ». Au-delà de ${Math.round((settings.compactThreshold ?? 0.8) * 100)} %, les anciens échanges sont résumés.`;
+    ui.meter.classList.toggle("warn", ratio > (settings.compactThreshold ?? 0.8));
   }
 
   /** Relance le tour avec le fournisseur / modèle *actuels* (le token a pu être corrigé entre-temps). */
@@ -883,10 +967,23 @@ export async function init() {
     }
     state.conv.providerId = provider.id;
     state.conv.model = model;
+    state.conv.assistantId = state.cfg.settings.activeAssistantId ?? null;
     const ctx = state.pageCtx;
     const msg = { role: "user", content: composeUserContent(text, ctx), ts: Date.now() };
+    // Feature 014 : données sensibles détectées → l'utilisateur choisit (ou masquage automatique selon le réglage)
+    if (state.askingRedaction) return false;
+    state.askingRedaction = true;
+    const decision = await redactionDecision(msg.content, provider).finally(() => (state.askingRedaction = false));
+    if (decision === "cancel") return false;
+    if (decision === "mask") {
+      state.conv.redactions ??= {};
+      const r = redact(msg.content, state.conv.redactions);
+      msg.content = r.text;
+      msg.redacted = r.count;
+      msg.display ??= text;
+    }
     if (ctx) {
-      msg.display = text;
+      msg.display ??= text;
       msg.context = { kind: ctx.kind, title: ctx.title, url: ctx.url, chars: ctx.chars, sent: ctx.text.length, truncated: ctx.truncated };
       setPageContext(null); // le contexte accompagne une seule question
     }
@@ -900,6 +997,62 @@ export async function init() {
     await save();
     await runTurn(provider, model);
     return true;
+  }
+
+  // ---- Masquage des données sensibles (feature 014) ----------------------------------------------------
+
+  /** "send" (rien à masquer ou envoi tel quel), "mask" ou "cancel". */
+  function redactionDecision(content, provider) {
+    const s = state.cfg.settings;
+    const mode = s.redactMode ?? "ask";
+    if (mode === "off" || (s.redactExemptLocal !== false && isLocalProvider(provider))) return Promise.resolve("send");
+    const found = findSensitive(content);
+    if (!found.length) return Promise.resolve("send");
+    if (mode === "auto") {
+      notice(`Masqué avant l'envoi : ${summarizeFindings(found)}.`);
+      return Promise.resolve("mask");
+    }
+    return new Promise((resolve) => {
+      const done = (d) => {
+        clear(ui.redactSlot);
+        ui.redactSlot.hidden = true;
+        resolve(d);
+        ui.input.focus();
+      };
+      const maskBtn = el("button", { class: "btn small primary", type: "button", onclick: () => done("mask") }, "Masquer et envoyer");
+      clear(ui.redactSlot).append(
+        el(
+          "div",
+          { class: "redact-box", role: "alertdialog", "aria-labelledby": "redact-title", "aria-describedby": "redact-desc" },
+          el("strong", { id: "redact-title" }, "Données sensibles détectées"),
+          el("p", { id: "redact-desc" }, `${summarizeFindings(found)}. Masquées, elles seront remplacées par des marqueurs (ex. [E-MAIL 1]) dans ce qui part vers « ${provider.name || "le fournisseur"} » ; vous verrez toujours les vraies valeurs ici.`),
+          el(
+            "div",
+            { class: "row" },
+            maskBtn,
+            el("button", { class: "btn small", type: "button", onclick: () => done("send") }, "Envoyer tel quel"),
+            el("button", { class: "btn small", type: "button", onclick: () => done("cancel") }, "Annuler")
+          )
+        )
+      );
+      ui.redactSlot.hidden = false;
+      maskBtn.focus();
+    });
+  }
+
+  /** Réaffiche les valeurs d'origine à la place des marqueurs connus de la conversation (réponses du modèle). */
+  function unmaskIn(root) {
+    const map = state.conv?.redactions;
+    if (!map || !Object.keys(map).length) return;
+    const NF = document.defaultView?.NodeFilter ?? { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
+    const walker = document.createTreeWalker(root, NF.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) if (/\[[A-ZÉ-]+ \d+\]/.test(walker.currentNode.nodeValue)) nodes.push(walker.currentNode);
+    for (const n of nodes) {
+      const parts = restoreMarkers(n.nodeValue, map);
+      if (parts.length === 1 && typeof parts[0] === "string") continue;
+      n.replaceWith(...parts.map((p) => (typeof p === "string" ? p : el("mark", { class: "unmasked", title: `Masqué à l'envoi (${p.marker})` }, p.value))));
+    }
   }
 
   // ---- Contexte de page et menu contextuel (feature 011) ------------------------------------------------
@@ -934,6 +1087,12 @@ export async function init() {
   ui.btnPage.hidden = mode === "tab";
   ui.btnPage.addEventListener("click", () => {
     if (state.pageCtx) return setPageContext(null);
+    attachPage("selection");
+  });
+
+  /** Joint la page ou la sélection. À appeler DIRECTEMENT depuis un geste de l'utilisateur (autorisation). */
+  function attachPage(prefer) {
+    if (mode === "tab") return notice("En onglet, le chat ne peut pas lire une autre page : utilisez la barre latérale ou le clic droit.", "warn");
     const perm =
       mode === "popup" || !ext()?.permissions?.request
         ? Promise.resolve(true)
@@ -946,12 +1105,12 @@ export async function init() {
       } catch {
         return notice(UNREADABLE, "warn");
       }
-      const ctx = makeContext(page);
+      const ctx = makeContext(page, { prefer });
       if (!ctx) return notice("Cette page ne contient pas de texte lisible.", "warn");
       setPageContext(ctx, page);
       ui.input.focus();
     });
-  });
+  }
 
   /** Ajoute la page ou la sélection à la collection de navigation (créée au besoin). */
   async function capture(action, page) {
@@ -1063,6 +1222,13 @@ export async function init() {
     if (!c) return;
     state.conv = c;
     await store.setLastConversationId(c.id);
+    // La conversation retient son assistant (feature 016)
+    if (c.assistantId !== undefined && c.assistantId !== state.cfg.settings.activeAssistantId && (c.assistantId === null || (state.cfg.settings.assistants ?? []).some((a) => a.id === c.assistantId))) {
+      await patchSettings({ activeAssistantId: c.assistantId });
+      renderAssistants();
+      updateWebBtn();
+      refreshTools(true);
+    }
     renderConversation();
     renderSelectors();
     closePanel();
@@ -1073,40 +1239,74 @@ export async function init() {
   function positionPanel() {
     ui.panel.style.setProperty("--top-h", `${ui.top.offsetHeight}px`);
   }
+  // Panneaux : focus placé dans le panneau à l'ouverture, rendu au bouton d'origine à la fermeture (feature 021)
+  let panelOpener = null;
   function closePanel() {
+    const hadFocus = ui.panel.contains(document.activeElement);
     state.panel = null;
     ui.panel.hidden = true;
     clear(ui.panel);
+    if ((hadFocus || document.activeElement === document.body) && panelOpener?.isConnected) panelOpener.focus();
+    panelOpener = null;
   }
   function openPanel(kind) {
     if (state.panel === kind) return closePanel();
+    if (!state.panel) panelOpener = document.activeElement !== document.body ? document.activeElement : null;
     state.panel = kind;
     ui.panel.hidden = false;
+    ui.panel.setAttribute("aria-label", kind === "history" ? "Historique" : "Outils et connaissances");
     positionPanel();
-    renderPanel();
+    renderPanel(true);
   }
-  async function renderPanel() {
+  async function renderPanel(focus = false) {
     const kind = state.panel;
     const frag = document.createDocumentFragment();
     if (kind === "history") await buildHistory(frag);
     else if (kind === "tools") await buildTools(frag);
-    if (state.panel === kind) clear(ui.panel).append(frag);
+    if (state.panel !== kind) return;
+    clear(ui.panel).append(frag);
+    if (focus) ui.panel.querySelector("input, select, textarea, button:not(.panel-head button)")?.focus();
   }
 
   const panelHead = (title, ...extra) =>
     el("div", { class: "panel-head" }, el("h2", {}, title), ...extra, el("button", { class: "iconbtn", type: "button", title: "Fermer", onclick: closePanel }, icon("x")));
 
   async function buildHistory(frag) {
-    const all = await store.listConversations();
-    const search = el("input", { type: "search", placeholder: "Rechercher…", "aria-label": "Rechercher une conversation" });
+    const index = await store.listConversations();
+    // Contenu complet chargé une fois à l'ouverture du panneau, pour la recherche plein texte (feature 015)
+    let full = null;
+    const loadAll = async () => (full ??= (await Promise.all(index.map((c) => store.loadConversation(c.id)))).filter(Boolean));
+    const search = el("input", { type: "search", placeholder: "Rechercher dans les conversations…", "aria-label": "Rechercher dans les conversations (titres et messages)" });
+    const count = el("p", { class: "sr", role: "status" });
     const list = el("div", { class: "conv-list" });
     let confirmAll = false;
     const clearBtn = el("button", { class: "btn danger small", type: "button" }, "Tout supprimer");
-    const paint = () => {
-      const q = search.value.trim().toLowerCase();
+    const exportAllBtn = el(
+      "button",
+      {
+        class: "btn small",
+        type: "button",
+        title: "Télécharger toutes les conversations dans un fichier JSON",
+        onclick: async () => {
+          download(document, `ai-chat-conversations-${new Date().toISOString().slice(0, 10)}.json`, exportAll(await loadAll()), "application/json");
+        },
+      },
+      icon("download", 14),
+      " Exporter tout (JSON)"
+    );
+    const exportOne = async (id) => {
+      const c = await store.loadConversation(id);
+      if (c) download(document, fileName(c, "md"), toMarkdown(c), "text/markdown");
+    };
+    let seq = 0;
+    const paint = async () => {
+      const q = search.value.trim();
+      const my = ++seq;
+      const shown = q ? searchConversations(await loadAll(), q) : index.map((c) => ({ ...c, snippet: "" }));
+      if (my !== seq) return; // frappe plus récente
       clear(list);
-      const shown = all.filter((c) => !q || c.title.toLowerCase().includes(q));
-      if (!shown.length) list.append(el("p", { class: "muted" }, all.length ? "Aucun résultat." : "Aucune conversation enregistrée."));
+      count.textContent = q ? `${shown.length} conversation(s) trouvée(s)` : "";
+      if (!shown.length) list.append(el("p", { class: "muted" }, index.length ? "Aucun résultat." : "Aucune conversation enregistrée."));
       for (const c of shown) {
         list.append(
           el(
@@ -1116,17 +1316,21 @@ export async function init() {
               "button",
               { class: "conv-open", type: "button", onclick: () => openConversation(c.id) },
               el("span", { class: "conv-title" }, c.title || "Sans titre"),
+              c.snippet ? el("span", { class: "conv-snippet" }, c.snippet) : null,
               el("span", { class: "conv-date" }, new Date(c.updatedAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }))
             ),
+            el("button", { class: "iconbtn", type: "button", title: "Exporter en Markdown", "aria-label": `Exporter « ${c.title || "Sans titre"} » en Markdown`, onclick: () => exportOne(c.id) }, icon("download", 14)),
             el(
               "button",
               {
                 class: "iconbtn",
                 type: "button",
                 title: "Supprimer",
+                "aria-label": `Supprimer « ${c.title || "Sans titre"} »`,
                 onclick: async () => {
                   await store.deleteConversation(c.id);
-                  all.splice(all.findIndex((x) => x.id === c.id), 1);
+                  index.splice(index.findIndex((x) => x.id === c.id), 1);
+                  if (full) full = full.filter((x) => x.id !== c.id);
                   if (state.conv?.id === c.id && !state.running) await newChat(), openPanel("history");
                   else paint();
                 },
@@ -1136,7 +1340,7 @@ export async function init() {
           )
         );
       }
-      clearBtn.hidden = !all.length;
+      clearBtn.hidden = exportAllBtn.hidden = !index.length;
     };
     clearBtn.addEventListener("click", async () => {
       if (!confirmAll) {
@@ -1145,15 +1349,20 @@ export async function init() {
         return;
       }
       await store.deleteAllConversations();
-      all.length = 0;
+      index.length = 0;
+      full = [];
       confirmAll = false;
       clearBtn.textContent = "Tout supprimer";
       if (!state.running) await newChat(), openPanel("history");
       else paint();
     });
-    search.addEventListener("input", paint);
-    paint();
-    frag.append(panelHead("Historique"), search, list, el("div", { class: "section" }, clearBtn));
+    let timer = 0;
+    search.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(paint, 150);
+    });
+    await paint();
+    frag.append(panelHead("Historique"), search, count, list, el("div", { class: "section row" }, exportAllBtn, clearBtn));
   }
 
   const checkbox = (label, checked, onChange, hint) =>
@@ -1225,7 +1434,7 @@ export async function init() {
   }
 
   function updateWebBtn() {
-    const on = !!state.cfg.settings.webSearchEnabled;
+    const on = !!effectiveSettings(state.cfg.settings).webSearchEnabled;
     ui.btnWeb.setAttribute("aria-pressed", String(on));
     ui.btnWeb.title = on ? "Recherche web activée (cliquer pour désactiver)" : "Recherche web désactivée (cliquer pour activer)";
   }
@@ -1396,12 +1605,117 @@ export async function init() {
     ui.input.style.height = "auto";
     ui.input.style.height = `${Math.min(ui.input.scrollHeight, Math.round((globalThis.innerHeight || 600) * 0.4))}px`;
   }
-  ui.input.addEventListener("input", autosize);
+  // ---- Commandes « / » : prompts personnels (feature 016) ----------------------------------------------
+  const slash = { items: [], active: 0 };
+  function closeSlash() {
+    slash.items = [];
+    ui.slashMenu.hidden = true;
+    clear(ui.slashMenu);
+    ui.input.removeAttribute("aria-activedescendant");
+  }
+  function paintSlash() {
+    clear(ui.slashMenu);
+    slash.items.forEach((p, i) => {
+      const li = el(
+        "li",
+        { id: `slash-${i}`, role: "option", "aria-selected": String(i === slash.active), class: i === slash.active ? "active" : "" },
+        el("span", { class: "slash-name" }, `/${p.name}`),
+        el("span", { class: "slash-title" }, p.title || "")
+      );
+      // mousedown : garde le focus dans la saisie ; le choix reste un geste de l'utilisateur (autorisation « Page »)
+      li.addEventListener("mousedown", (e) => e.preventDefault());
+      li.addEventListener("click", () => chooseSlash(i));
+      ui.slashMenu.append(li);
+    });
+    ui.slashMenu.hidden = !slash.items.length;
+    if (slash.items.length) ui.input.setAttribute("aria-activedescendant", `slash-${slash.active}`);
+    else ui.input.removeAttribute("aria-activedescendant");
+  }
+  function updateSlash() {
+    slash.items = matchPrompts(state.cfg.settings.userPrompts, ui.input.value);
+    slash.active = Math.min(slash.active, Math.max(0, slash.items.length - 1));
+    if (!slash.items.length) return closeSlash();
+    paintSlash();
+  }
+  /** Insère le prompt choisi (variables remplacées) ; rien n'est envoyé. */
+  function chooseSlash(i, rest = "") {
+    const p = slash.items[i];
+    closeSlash();
+    if (!p) return;
+    applyPrompt(p, rest);
+  }
+  function applyPrompt(p, rest) {
+    const { text, attach } = expandPrompt(p, { rest });
+    ui.input.value = text;
+    autosize();
+    ui.input.focus();
+    if (attach && !state.pageCtx) attachPage(attach); // dans le même geste (clic ou touche) que le choix
+    setStatus(`Prompt « ${p.title || p.name} » inséré : relisez-le puis envoyez.`);
+  }
+
+  ui.input.addEventListener("input", () => {
+    autosize();
+    updateSlash();
+  });
   ui.input.addEventListener("keydown", (e) => {
+    if (!ui.slashMenu.hidden && slash.items.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        slash.active = (slash.active + (e.key === "ArrowDown" ? 1 : slash.items.length - 1)) % slash.items.length;
+        return paintSlash();
+      }
+      if ((e.key === "Enter" && !e.shiftKey && !e.isComposing) || e.key === "Tab") {
+        e.preventDefault();
+        return chooseSlash(slash.active);
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        return closeSlash();
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
+      // « /commande texte » + Entrée : le prompt est inséré (à relire), pas envoyé
+      const cmd = parseCommand(ui.input.value.trim());
+      const p = cmd && (state.cfg.settings.userPrompts ?? []).find((x) => x.name === cmd.name);
+      if (p) return applyPrompt(p, cmd.rest);
       ui.form.requestSubmit();
     }
+  });
+  ui.input.addEventListener("blur", () => setTimeout(closeSlash, 150));
+
+  // ---- Assistants (feature 016) ------------------------------------------------------------------------
+  function renderAssistants() {
+    const list = state.cfg.settings.assistants ?? [];
+    clear(ui.assistant);
+    ui.assistant.hidden = !list.length;
+    if (!list.length) return;
+    ui.assistant.append(el("option", { value: "", text: "⚙️ Par défaut" }), ...list.map((a) => el("option", { value: a.id, text: `${a.emoji || "🤖"} ${a.name || "Sans nom"}` })));
+    ui.assistant.value = activeAssistant(state.cfg.settings)?.id ?? "";
+  }
+  ui.assistant.addEventListener("change", async () => {
+    const id = ui.assistant.value || null;
+    const a = (state.cfg.settings.assistants ?? []).find((x) => x.id === id) ?? null;
+    // Recherche web imposée par l'assistant : accès demandé tout de suite, dans le geste de l'utilisateur
+    if (a?.webSearch === "on" && api?.permissions?.request && webOrigins(state.cfg.settings).length)
+      Promise.resolve(api.permissions.request({ origins: webOrigins(state.cfg.settings) })).catch(() => false);
+    const patch = { activeAssistantId: id };
+    if (a?.providerId) {
+      const p = enabledProviders().find((x) => x.id === a.providerId);
+      if (p) {
+        const model = a.model || pickModel(p);
+        Object.assign(patch, { activeProviderId: p.id, activeModel: model, modelByProvider: { ...state.cfg.settings.modelByProvider, [p.id]: model } });
+        if (state.conv) Object.assign(state.conv, { providerId: p.id, model });
+      } else notice(`Le fournisseur de l'assistant « ${a.name} » n'existe plus : le fournisseur courant est conservé.`, "warn");
+    }
+    if (state.conv) state.conv.assistantId = id;
+    await patchSettings(patch);
+    renderSelectors();
+    updateWebBtn();
+    refreshTools(true);
+    setStatus(a ? `Assistant « ${a.name} » : appliqué à la prochaine question.` : "Réglages par défaut.");
+    if (state.conv?.messages.length) save();
   });
   ui.form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1419,6 +1733,8 @@ export async function init() {
   $("btn-tools").addEventListener("click", () => openPanel("tools"));
   ui.btnWeb.addEventListener("click", () => {
     const s = state.cfg.settings;
+    const a = activeAssistant(s);
+    if (a && a.webSearch !== "inherit") return notice(`La recherche web est ${a.webSearch === "on" ? "activée" : "désactivée"} par l'assistant « ${a.name} » (Paramètres → Prompts et assistants).`, "warn");
     const turnOn = !s.webSearchEnabled;
     // La demande d'autorisation doit partir de façon synchrone depuis le clic.
     const perm =
@@ -1443,6 +1759,7 @@ export async function init() {
     applyTitle();
     renderLock();
     renderSelectors();
+    renderAssistants();
     updateBadge();
     updateWebBtn();
     scheduleRefresh();
@@ -1458,6 +1775,7 @@ export async function init() {
   setBusy(false);
   updateWebBtn();
   renderSelectors();
+  renderAssistants();
   const lastId = await store.getLastConversationId();
   const last = lastId ? await store.loadConversation(lastId) : null;
   if (last) {

@@ -75,7 +75,7 @@ async function boot(hash = "") {
 
 test("options : onglets et état vide", async () => {
   await boot();
-  assert.equal($$("#tabs button").length, 4);
+  assert.equal($$("#tabs button").length, 6);
   assert.equal($("#tabs button[aria-selected=true]").dataset.tab, "providers");
   assert.match($("#app").textContent, /Aucun fournisseur/);
   const app = await init();
@@ -340,13 +340,13 @@ test("options : RAG — collection, import de fichiers (texte, HTML, binaire ref
   await app.importDocuments(col.id, [
     { name: "guide.md", size: 10, text: async () => "# Guide\n\nLe turbocompresseur augmente la pression d'admission.\n\n".repeat(3) },
     { name: "page.html", size: 10, text: async () => "<html><head><style>p{}</style><script>alert(1)</script></head><body><h1>Titre</h1><p>Contenu <b>HTML</b> utile</p><p>Deuxième paragraphe</p></body></html>" },
-    { name: "rapport.xlsx", size: 10, text: async () => "PK" },
+    { name: "rapport.xls", size: 10, text: async () => "PK" },
     { name: "bin.dat", size: 10, text: async () => "abc\u0000def" },
     { name: "gros.txt", size: 30 * 1024 * 1024, text: async () => "x" },
   ], ui);
   const results = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li.className]));
-  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.xlsx": "error", "bin.dat": "error", "gros.txt": "error" });
-  assert.match(logs.find((li) => li.textContent.startsWith("rapport.xlsx")).textContent, /non pris en charge/);
+  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.xls": "error", "bin.dat": "error", "gros.txt": "error" });
+  assert.match(logs.find((li) => li.textContent.startsWith("rapport.xls")).textContent, /non pris en charge/);
   assert.match(logs.find((li) => li.textContent.startsWith("bin.dat")).textContent, /binaire/);
   assert.match(logs.find((li) => li.textContent.startsWith("gros.txt")).textContent, /trop volumineux/);
 
@@ -663,22 +663,153 @@ test("options : RAG — import PDF (numéros de page), Word, OpenDocument ; form
     progress: () => {},
   };
   const fx = (n) => fs.readFileSync(new URL(`./fixtures/${n}`, import.meta.url));
-  const files = ["doc.pdf", "doc.docx", "doc.odt", "scan.pdf", "ancien.doc"].map((name) => {
+  const files = ["doc.pdf", "doc.docx", "doc.odt", "doc.xlsx", "scan.pdf", "ancien.doc"].map((name) => {
     const b = fx(name);
     return { name, size: b.length, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) };
   });
   await app.importDocuments(col.id, files, ui);
   const byName = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li]));
-  for (const n of ["doc.pdf", "doc.docx", "doc.odt"]) assert.equal(byName[n].className, "ok", byName[n].textContent);
+  for (const n of ["doc.pdf", "doc.docx", "doc.odt", "doc.xlsx"]) assert.equal(byName[n].className, "ok", byName[n].textContent);
+  assert.match(byName["doc.xlsx"].textContent, /2 feuille\(s\), 6 ligne\(s\)/);
   assert.equal(byName["scan.pdf"].className, "error");
   assert.match(byName["scan.pdf"].textContent, /scanné/);
   assert.equal(byName["ancien.doc"].className, "error");
   assert.match(byName["ancien.doc"].textContent, /anciens formats/);
   const names = (await ragdb.listDocuments(col.id)).map((d) => d.name).sort();
-  assert.deepEqual(names, ["doc.docx", "doc.odt", "doc.pdf"]);
+  assert.deepEqual(names, ["doc.docx", "doc.odt", "doc.pdf", "doc.xlsx"]);
   const hits = await ragdb.search({ collectionIds: [col.id], query: "plaquettes de frein", topK: 5 });
   const pdfHit = hits.results.find((r) => r.docName === "doc.pdf");
   assert.ok(pdfHit, JSON.stringify(hits.results));
   assert.equal(pdfHit.page, 1); // extrait unique : commence page 1 (le découpage par page est testé dans docextract.test.js)
   delete globalThis.__AICHAT_LOAD_PDFJS__;
+});
+
+// ---- Feature 016 : prompts personnels et assistants -------------------------------------------------------
+
+test("options : prompts personnels (création, validation, suppression) et assistant (collections, web, MCP)", async () => {
+  await boot("#assistants");
+  await waitFor(() => byText("button", "+ Nouveau prompt"), { label: "onglet" });
+  assert.equal($$("[data-id^=pr_]").length, 4, "exemples fournis");
+  byText("button", "+ Nouveau prompt").click();
+  set(fieldInput("[data-form=prompt]", "Commande"), "mauvais nom");
+  set(fieldInput("[data-form=prompt]", "Texte du prompt"), "Bonjour {saisie}");
+  byText("[data-form=prompt] button", "Enregistrer").click();
+  await waitFor(() => /sans espace/.test(flashText()), { label: "validation du nom" });
+  set(fieldInput("[data-form=prompt]", "Commande"), "/resume");
+  byText("[data-form=prompt] button", "Enregistrer").click();
+  await waitFor(() => /existe déjà/.test(flashText()), { label: "doublon" });
+  set(fieldInput("[data-form=prompt]", "Commande"), "salut");
+  set(fieldInput("[data-form=prompt]", "Titre"), "Saluer");
+  byText("[data-form=prompt] button", "Enregistrer").click();
+  await waitFor(async () => (await store.loadConfig()).settings.userPrompts.some((p) => p.name === "salut"), { label: "prompt enregistré" });
+
+  const col = await ragdb.createCollection("Juridique");
+  await store.saveMcpServers([store.newMcpServer({ id: "s1", name: "Légifrance", url: "https://mcp.example/mcp" }), store.newMcpServer({ id: "s2", name: "Autre", url: "https://autre.example/mcp" })]);
+  await init();
+  await waitFor(() => byText("button", "+ Nouvel assistant"), { label: "onglet rechargé" });
+  byText("button", "+ Nouvel assistant").click();
+  await waitFor(() => $("[data-form=assistant]"), { label: "formulaire assistant" });
+  set(fieldInput("[data-form=assistant]", "Nom"), "Juriste");
+  set(fieldInput("[data-form=assistant]", "Prompt système"), "Tu es juriste.");
+  set(fieldInput("[data-form=assistant]", "Recherche web"), "off");
+  const boxes = $$("[data-form=assistant] fieldset label.check");
+  const clickLabel = (t) => {
+    const b = boxes.find((l) => l.textContent.includes(t)).querySelector("input");
+    b.click();
+  };
+  clickLabel("Collections des réglages généraux");
+  clickLabel("Juridique");
+  clickLabel("Tous les serveurs MCP");
+  clickLabel("Légifrance");
+  byText("[data-form=assistant] button", "Enregistrer").click();
+  await waitFor(async () => (await store.loadConfig()).settings.assistants.length === 1, { label: "assistant enregistré" });
+  const [a] = (await store.loadConfig()).settings.assistants;
+  assert.deepEqual([a.name, a.systemPrompt, a.ragCollectionIds, a.webSearch, a.mcpServerIds], ["Juriste", "Tu es juriste.", [col.id], "off", ["s1"]]);
+  await waitFor(() => /1 collection\(s\) · web désactivé · 1 serveur\(s\) MCP/.test(document.body.textContent), { label: "résumé de la carte" });
+});
+
+// ---- Feature 020 : bilan énergie cumulé -------------------------------------------------------------------
+
+test("options : onglet Énergie — totaux, tableau par modèle, export CSV, remise à zéro", async () => {
+  installDom("#energy");
+  await reset();
+  const today = new Date();
+  const k = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  await store.saveEnergyLog({ version: 1, days: { [k]: { "Mock · m1": { n: 3, wh: 1.5, g: 0.6, tokens: 900 }, "Autre · m2": { n: 1, wh: 0.5, g: 0.2, tokens: 100 } } } });
+  const blobs = [];
+  globalThis.URL.createObjectURL = (b) => (blobs.push(b), "blob:test");
+  await init();
+  await waitFor(() => $(".stats"), { label: "onglet énergie" });
+  const stats = $$(".stat").map((n) => n.textContent);
+  assert.match(stats[0], /Aujourd'hui2 Wh/);
+  assert.match(stats[3], /4 réponse\(s\) · 1\s000 tokens/);
+  assert.deepEqual($$("table.docs tbody tr").map((r) => r.firstChild.textContent), ["Mock · m1", "Autre · m2"]);
+  assert.equal($$(".bars .bar").length, 30);
+  byText("button", "Exporter en CSV").click();
+  assert.match(await blobs[0].text(), /^jour;fournisseur et modèle/);
+  const resetBtn = byText("button", "Remettre à zéro");
+  resetBtn.click();
+  resetBtn.click();
+  await waitFor(async () => !Object.keys((await store.loadEnergyLog()).days).length, { label: "remise à zéro" });
+  globalThis.URL.createObjectURL = () => "blob:test";
+});
+
+// ---- Feature 019 : sauvegarde chiffrée complète ------------------------------------------------------------
+
+test("options : sauvegarde chiffrée complète puis restauration sur une base vide (clés, prompts, conversations, collections avec embeddings, bilan)", async () => {
+  await boot("#general");
+  await store.saveProviders([store.newProvider({ id: "pX", name: "Albert", baseUrl: "https://albert.example/v1", token: "sk-albert-secret", models: ["m1"] })]);
+  await store.saveSettings({ userPrompts: [{ id: "pr_x", name: "x", title: "X", text: "Bonjour {saisie}" }], assistants: [{ id: "as_x", name: "Juriste", emoji: "⚖️" }], approvedTools: ["web:search"] });
+  await store.saveConversation({ ...store.newConversation({ id: "c_bk", title: "Freins" }), messages: [{ role: "user", content: "Q" }, { role: "assistant", content: "R" }] });
+  const col = await ragdb.createCollection("Manuels", { providerId: "pX", model: "emb" });
+  await ragdb.addDocument(col.id, { name: "guide.txt", text: "Les plaquettes de frein s'usent tous les 20 000 km." }, { embedder: async (t) => t.map(() => Float32Array.from([0.6, 0.8])) });
+  await store.saveEnergyLog({ version: 1, days: { "2026-12-11": { "Albert · m1": { n: 2, wh: 0.4, g: 0.1, tokens: 300 } } } });
+
+  const blobs = [];
+  globalThis.URL.createObjectURL = (b) => (blobs.push(b), "blob:test");
+  await init();
+  await waitFor(() => $("[data-form=backup]"), { label: "section sauvegarde" });
+  const pw = $$("[data-form=backup] input[type=password]");
+  set(pw[0], "phrase de passe de test");
+  set(pw[1], "phrase de passe de test");
+  byText("[data-form=backup] button", "Créer la sauvegarde").click();
+  await waitFor(() => blobs.length === 1, { timeout: 15000, label: "fichier produit" });
+  const bytes = new Uint8Array(await blobs[0].arrayBuffer());
+  assert.ok(!new TextDecoder("latin1").decode(bytes).includes("sk-albert-secret"));
+
+  // Poste « neuf »
+  await reset();
+  await store.deleteAllConversations();
+  await store.saveEnergyLog({ version: 1, days: {} });
+  await init();
+  await waitFor(() => $("[data-form=backup]"), { label: "section sauvegarde (2)" });
+  const file = $("[data-form=backup] input[type=file]");
+  Object.defineProperty(file, "files", { value: [{ name: "x.aichat-backup", arrayBuffer: async () => bytes.buffer }] });
+  set($$("[data-form=backup] input[type=password]")[2], "mauvaise phrase de passe");
+  byText("[data-form=backup] button", "Lire la sauvegarde").click();
+  await waitFor(() => /phrase de passe incorrecte/.test(flashText()), { timeout: 15000, label: "mauvaise phrase" });
+  set($$("[data-form=backup] input[type=password]")[2], "phrase de passe de test");
+  byText("[data-form=backup] button", "Lire la sauvegarde").click();
+  const card = await waitFor(() => $("[data-form=restore]"), { timeout: 15000, label: "résumé" });
+  assert.match(card.textContent, /1 fournisseur\(s\)/);
+  assert.match(card.textContent, /1 conversation\(s\)/);
+  assert.match(card.textContent, /1 collection\(s\), 1 document\(s\)/);
+  permCalls.length = 0;
+  byText("[data-form=restore] button", "Restaurer").click();
+  assert.deepEqual(permCalls.at(-1), ["https://albert.example/*"], "accès aux serveurs demandé dans le clic");
+  await waitFor(async () => (await store.loadConfig()).providers.length === 1, { timeout: 15000, label: "restauration" });
+  const cfg = await store.loadConfig();
+  assert.equal(cfg.providers[0].token, "sk-albert-secret");
+  assert.deepEqual(cfg.settings.approvedTools, [], "autorisations jamais restaurées");
+  assert.equal(cfg.settings.userPrompts.find((p) => p.id === "pr_x").text, "Bonjour {saisie}");
+  assert.equal(cfg.settings.assistants[0].name, "Juriste");
+  assert.equal((await store.loadConversation("c_bk")).messages[1].content, "R");
+  const [c2] = await ragdb.listCollections();
+  assert.equal(c2.name, "Manuels");
+  const dump = await ragdb.exportCollection(c2.id);
+  assert.ok(dump.chunks[0].vec, "embeddings restaurés");
+  const hits = await ragdb.search({ collectionIds: [c2.id], query: "plaquettes" });
+  assert.match(hits.results[0].text, /20 000 km/);
+  assert.equal((await store.loadEnergyLog()).days["2026-12-11"]["Albert · m1"].n, 2);
+  globalThis.URL.createObjectURL = () => "blob:test";
 });

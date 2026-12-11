@@ -54,6 +54,45 @@ test("formats refusés avec un message clair", async () => {
   assert.deepEqual(openZip(fixture("doc.docx")).names.sort(), ["[Content_Types].xml", "word/document.xml"]);
 });
 
+test("tableurs XLSX et ODS : une section par feuille, lignes « | », valeurs calculées, lignes vides ignorées (feature 018)", async () => {
+  const expected = [
+    "## Feuille : Tarifs",
+    "Pièce | Prix HT | Stock | En promo",
+    "Plaquettes de frein | 42.5 | 12 | VRAI | 51",
+    "Disque de frein | 89 | 3 | FAUX",
+    "",
+    "## Feuille : Fournisseurs",
+    "Nom | Ville",
+    "Garage Martin | Lyon",
+    "Ligne après des lignes vides",
+  ].join("\n");
+  const x = await ex("doc.xlsx");
+  assert.equal(x.text, expected);
+  assert.equal(x.note, "2 feuille(s), 6 ligne(s)");
+  const o = await ex("doc.ods");
+  assert.equal(o.text.replace("42,5", "42.5").replace(/VRAI|TRUE/, "VRAI").replace(/FAUX|FALSE/, "FAUX"), expected);
+  assert.equal(o.note, "2 feuille(s), 6 ligne(s)");
+  await assert.rejects(ex("ancien.xls"), /ancien format Office/);
+  assert.equal(isExtractable("budget.XLSX"), true);
+  assert.equal(isExtractable("budget.ods"), true);
+  assert.equal(isExtractable("budget.xls"), false);
+});
+
+test("tableurs : cellules et lignes répétées (ODS) plafonnées, colonnes alignées sur la référence (XLSX)", async () => {
+  const { sheetRowsFromXlsx, sheetRowsFromOds } = await import("../lib/docextract.js");
+  const parse = (s) => new globalThis.DOMParser().parseFromString(s, "application/xml");
+  const xl = parse('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="C1"><v>3</v></c></row><row r="2"><c r="B2" t="str"><v>x</v></c></row></sheetData></worksheet>');
+  assert.deepEqual(sheetRowsFromXlsx(xl, []).rows, ["a |  | 3", " | x"]);
+  const od = parse(
+    '<t:table xmlns:t="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:x="urn:oasis:names:tc:opendocument:xmlns:text:1.0" t:name="F">' +
+      '<t:table-row t:number-rows-repeated="3"><t:table-cell t:number-columns-repeated="2"><x:p>v</x:p></t:table-cell><t:table-cell t:number-columns-repeated="16380"/></t:table-row>' +
+      '<t:table-row t:number-rows-repeated="1048570"><t:table-cell t:number-columns-repeated="16384"/></t:table-row></t:table>'
+  );
+  const r = sheetRowsFromOds(od.documentElement, { maxRows: 2 });
+  assert.deepEqual(r.rows, ["v | v", "v | v"]);
+  assert.equal(r.truncated, true);
+});
+
 test("pages des extraits indexés (citations)", () => {
   const text = "[p. 1]\n" + "a ".repeat(400) + "\n\n[p. 2]\n" + "b ".repeat(400) + "\n\n[p. 3]\n" + "c ".repeat(50);
   const pieces = chunkText(text, { size: 500, overlap: 0 });

@@ -1,4 +1,10 @@
 // Page de paramètres : fournisseurs IA (URL + token), serveurs MCP, RAG, réglages généraux.
+import { newPrompt, newAssistant } from "../lib/assistants.js";
+import { summarizeLog, logToCsv } from "../lib/energylog.js";
+import { formatWh, formatG, analogies } from "../lib/energy.js";
+import { download } from "../lib/history.js";
+import { encryptBackup, decryptBackup, describeBackup, MIN_PASSPHRASE } from "../lib/backup.js";
+import { PARTS, collectBackup, restoreBackup } from "../lib/backupdata.js";
 import { el, clear } from "../lib/dom.js";
 import * as store from "../lib/storage.js";
 import { listModelsDetailed, embed, describeError, kindOf, chatModels, embeddingModels } from "../lib/llm.js";
@@ -173,8 +179,13 @@ function listWithForm({ items, addLabel, newItem, renderCard, buildForm, empty }
   const host = el("div");
   const close = () => clear(host);
   const open = (item, isNew) => {
-    clear(host).append(buildForm(structuredClone(item), isNew, close));
-    host.scrollIntoView?.({ block: "nearest" });
+    const showForm = (form) => {
+      clear(host).append(form);
+      host.scrollIntoView?.({ block: "nearest" });
+    };
+    const f = buildForm(structuredClone(item), isNew, close);
+    if (f instanceof Promise) f.then(showForm);
+    else showForm(f);
   };
   if (!items.length && empty) cards.append(el("p", { class: "muted" }, empty));
   for (const it of items) cards.append(renderCard(it, () => open(it, false)));
@@ -824,7 +835,7 @@ export async function init() {
     );
   }
 
-  const BINARY_EXT = /\.(doc|xlsx?|ppt|ods|rtf|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
+  const BINARY_EXT = /\.(doc|xls|ppt|rtf|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
 
   // pdf.js (vendor/pdfjs, copie conforme) n'est chargé qu'au premier PDF importé.
   let pdfjsPromise = null;
@@ -884,7 +895,7 @@ export async function init() {
 
   async function readFileAsText(file) {
     if (LEGACY_EXT.test(file.name))
-      throw new Error("format non pris en charge : enregistrez-le en .docx, .odt, .pptx ou PDF (les anciens formats .doc/.ppt et les tableurs ne sont pas lus).");
+      throw new Error("format non pris en charge : enregistrez-le en .docx, .odt, .pptx, .xlsx, .ods ou PDF (les anciens formats .doc / .ppt / .xls ne sont pas lus).");
     if (BINARY_EXT.test(file.name)) throw new Error("format non supporté (convertissez-le en texte, Markdown ou HTML).");
     if (file.size > MAX_FILE) throw new Error("fichier trop volumineux (max. 20 Mo).");
     let text = await file.text();
@@ -991,7 +1002,7 @@ export async function init() {
         rerender();
       }
     };
-    const picker = el("input", { type: "file", multiple: true, accept: ".pdf,.docx,.odt,.pptx,.odp,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
+    const picker = el("input", { type: "file", multiple: true, accept: ".pdf,.docx,.odt,.pptx,.odp,.xlsx,.ods,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
     picker.addEventListener("change", () => picker.files?.length && run([...picker.files]));
     const pasteName = el("input", { type: "text", placeholder: "Nom du document (ex. notes.md)" });
     const pasteText = el("textarea", { rows: 5, placeholder: "Collez du texte ici…" });
@@ -1018,7 +1029,7 @@ export async function init() {
         "div",
         { class: "import" },
         el("strong", {}, "Importer des fichiers"),
-        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp), PowerPoint (.pptx), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls, tableurs."),
+        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp, .ods), PowerPoint (.pptx), Excel (.xlsx : une section par feuille), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls."),
         picker,
         el("div", { class: "field", style: "margin-top:12px" }, el("span", { class: "label" }, "Ou coller du texte"), pasteName, pasteText),
         el("div", { class: "row" }, addPaste),
@@ -1209,6 +1220,119 @@ export async function init() {
       settings.webSearchToken = sameSearch ? s.webSearchToken : "";
     }
     await store.saveSettings(settings);
+  }
+
+  /** Sauvegarde / restauration chiffrées : choix des contenus, phrase de passe, résumé avant restauration. */
+  function backupSection() {
+    const msg = flashBox();
+    const parts = Object.entries(PARTS).map(([k, label]) => ({ k, ...check(label, true) }));
+    const pw1 = el("input", { type: "password", autocomplete: "new-password", placeholder: `${MIN_PASSPHRASE} caractères au moins` });
+    const pw2 = el("input", { type: "password", autocomplete: "new-password" });
+    const make = el("button", { class: "btn primary", type: "button" }, "Créer la sauvegarde");
+    make.addEventListener("click", async () => {
+      if (pw1.value !== pw2.value) return msg.set("Les deux phrases de passe diffèrent.", "error");
+      if (pw1.value.length < MIN_PASSPHRASE) return msg.set(`Phrase de passe trop courte : ${MIN_PASSPHRASE} caractères au moins.`, "error");
+      const include = Object.fromEntries(parts.map((p) => [p.k, p.input.checked]));
+      if (!Object.values(include).some(Boolean)) return msg.set("Choisissez au moins un contenu.", "error");
+      make.disabled = true;
+      msg.set("Chiffrement…", "ok");
+      try {
+        const bytes = await encryptBackup(await collectBackup(include), pw1.value);
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+        const a = el("a", { href: url, download: `ai-chat-${new Date().toISOString().slice(0, 10)}.aichat-backup` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        pw1.value = pw2.value = "";
+        msg.set("Sauvegarde créée. Conservez la phrase de passe : sans elle, le fichier est illisible.", "ok");
+      } catch (e) {
+        msg.set(`Sauvegarde impossible : ${e.message}`, "error");
+      } finally {
+        make.disabled = false;
+      }
+    });
+
+    const file = el("input", { type: "file", accept: ".aichat-backup", "aria-label": "Fichier de sauvegarde" });
+    const pw = el("input", { type: "password", autocomplete: "off" });
+    const read = el("button", { class: "btn", type: "button" }, "Lire la sauvegarde");
+    const summary = el("div");
+    read.addEventListener("click", async () => {
+      clear(summary);
+      const f = file.files?.[0];
+      if (!f) return msg.set("Choisissez un fichier .aichat-backup.", "error");
+      read.disabled = true;
+      msg.set("Déchiffrement…", "ok");
+      try {
+        const payload = await decryptBackup(new Uint8Array(await f.arrayBuffer()), pw.value);
+        const d = describeBackup(payload);
+        msg.set("", "ok");
+        const origins = [...(payload.contents.config?.providers ?? []).map((p) => p.baseUrl), ...(payload.contents.config?.mcpServers ?? []).map((m) => m.url), ...(payload.contents.config?.remoteRag ?? []).map((r) => r.url)]
+          .filter(Boolean)
+          .map((u) => {
+            try {
+              return originPattern(u);
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean);
+        const go = el("button", { class: "btn primary", type: "button" }, "Restaurer");
+        go.addEventListener("click", () => {
+          // Accès aux serveurs restaurés : demandé dans le clic (geste de l'utilisateur), refusable
+          const perm = origins.length && api?.permissions?.request ? Promise.resolve(api.permissions.request({ origins: [...new Set(origins)] })).catch(() => false) : Promise.resolve(true);
+          go.disabled = true;
+          perm.then(async (ok) => {
+            try {
+              const done = await restoreBackup(payload);
+              setNotice(`Restauré : ${done.join(" ; ")}.${ok === false ? " Accès aux serveurs refusé : ré-autorisez-les depuis chaque fournisseur (« Tester »)." : ""}`, ok === false ? "warn" : "ok");
+              rerender();
+            } catch (e) {
+              go.disabled = false;
+              msg.set(`Restauration impossible : ${e.message}`, "error");
+            }
+          });
+        });
+        summary.append(
+          el(
+            "div",
+            { class: "card", "data-form": "restore" },
+            el("strong", {}, `Sauvegarde du ${d.createdAt ? new Date(d.createdAt).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" }) : "?"}`),
+            el(
+              "ul",
+              {},
+              ...[
+                d.providers || d.mcpServers || d.remoteRag ? `${d.providers} fournisseur(s), ${d.mcpServers} serveur(s) MCP, ${d.remoteRag} service(s) RAG distant(s), réglages` : null,
+                d.prompts ? "prompts personnels et assistants" : null,
+                d.conversations ? `${d.conversations} conversation(s)` : null,
+                d.collections ? `${d.collections} collection(s), ${d.documents} document(s)` : null,
+                d.energyDays ? `bilan énergie (${d.energyDays} jour(s))` : null,
+              ]
+                .filter(Boolean)
+                .map((t) => el("li", {}, t))
+            ),
+            el("p", { class: "hint" }, "Les éléments de même identifiant seront remplacés, les autres ajoutés. Les clés d'API seront re-chiffrées sur ce poste. Les autorisations « toujours autoriser » ne sont jamais restaurées."),
+            el("div", { class: "row" }, go)
+          )
+        );
+      } catch (e) {
+        msg.set(e.message, "error");
+      } finally {
+        read.disabled = false;
+      }
+    });
+    return el(
+      "div",
+      { "data-form": "backup" },
+      el("p", { class: "hint" }, "Un seul fichier, compressé puis chiffré (AES-256-GCM, clé dérivée de votre phrase de passe par PBKDF2, 600 000 itérations) : pour changer de poste ou de profil Firefox. Rien n'est envoyé sur le réseau."),
+      el("fieldset", {}, el("legend", {}, "Contenu"), ...parts.map((p) => p.row)),
+      el("div", { class: "grid" }, field("Phrase de passe", pw1), field("Confirmation", pw2)),
+      el("div", { class: "row" }, make),
+      el("h4", {}, "Restaurer"),
+      el("div", { class: "grid" }, field("Fichier", file), field("Phrase de passe de la sauvegarde", pw)),
+      el("div", { class: "row" }, read),
+      summary,
+      msg
+    );
   }
 
   async function renderGeneral(view) {
@@ -1419,10 +1543,30 @@ export async function init() {
             el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: setPw }, "Protéger par mot de passe"))
           );
 
+    // ---- Longues conversations (feature 017) ----
+    const compactOn = check("Résumer automatiquement les anciens échanges à l'approche de la limite (80 %)", s.autoCompact !== false);
+    compactOn.input.addEventListener("change", () => saved({ autoCompact: compactOn.input.checked }));
+
+    // ---- Données sensibles (feature 014) ----
+    const redactMode = el(
+      "select",
+      {},
+      el("option", { value: "ask", text: "Demander avant l'envoi (recommandé)" }),
+      el("option", { value: "auto", text: "Masquer automatiquement" }),
+      el("option", { value: "off", text: "Ne pas contrôler" })
+    );
+    redactMode.value = s.redactMode ?? "ask";
+    redactMode.addEventListener("change", () => saved({ redactMode: redactMode.value }));
+    const redactLocal = check("Ne pas contrôler les fournisseurs locaux (localhost, réseau privé)", s.redactExemptLocal !== false);
+    redactLocal.input.addEventListener("change", () => saved({ redactExemptLocal: redactLocal.input.checked }));
+
     // ---- Affichage (popup / barre latérale) ----
     const mode = el("select", {}, el("option", { value: "sidebar", text: "Barre latérale (défaut)" }), el("option", { value: "popup", text: "Fenêtre popup" }));
     mode.value = s.openMode === "popup" ? "popup" : "sidebar";
     mode.addEventListener("change", () => saved({ openMode: mode.value }));
+
+    // ---- Sauvegarde chiffrée complète (feature 019) ----
+    const bk = backupSection();
 
     const withSecrets = check("Inclure les tokens et en-têtes d'authentification (déconseillé)", false);
     const io = flashBox();
@@ -1443,7 +1587,7 @@ export async function init() {
       },
       "Exporter la configuration"
     );
-    const importInput = el("input", { type: "file", accept: ".json,application/json" });
+    const importInput = el("input", { type: "file", accept: ".json,application/json", "aria-label": "Fichier de configuration à importer (JSON)" });
     importInput.addEventListener("change", async () => {
       try {
         const file = importInput.files[0];
@@ -1461,6 +1605,20 @@ export async function init() {
       msg,
       el("h3", {}, "Comportement du modèle"),
       el("div", { class: "grid" }, field("Prompt système", sys, "Instructions envoyées au début de chaque conversation.", "span2"), numberField("Température", "temperature", { min: 0, max: 2, step: 0.1, nullable: true, hint: "Vide = valeur par défaut du serveur. Certains modèles de raisonnement refusent ce paramètre." }), numberField("Longueur max. de réponse (API Anthropic)", "maxTokens", { min: 256, max: 128000, step: 256, hint: "Paramètre obligatoire pour Anthropic ; ignoré pour les API compatibles OpenAI." })),
+      el("h3", {}, "Longues conversations"),
+      el(
+        "div",
+        { class: "grid" },
+        el("div", { class: "span2" }, compactOn.row),
+        numberField("Limite de contexte imposée (tokens)", "contextWindow", { min: 0, max: 2000000, step: 1000, hint: "0 = limite connue du modèle (Claude 200 k, GPT-4o 128 k, Mistral 128 k…), sinon 32 000. Le résumé est demandé au même fournisseur que la conversation." })
+      ),
+      el("h3", {}, "Données sensibles"),
+      el(
+        "div",
+        { class: "grid" },
+        field("Avant l'envoi d'une question", redactMode, "Détection locale des adresses e-mail, téléphones, IBAN, numéros de sécurité sociale, cartes bancaires, clés d'API et adresses IP. Masquées, elles sont remplacées par des marqueurs ([E-MAIL 1]…) dans ce qui part vers le fournisseur ; vous voyez toujours les vraies valeurs. Les résultats d'outils et extraits documentaires ne sont pas contrôlés."),
+        el("div", { class: "span2" }, redactLocal.row)
+      ),
       el("h3", {}, "Limite de requêtes (HTTP 429)"),
       el("div", { class: "grid" }, numberField("Attente avant de proposer la relance (secondes)", "rateLimitWaitSec", { min: 1, max: 3600, hint: "Défaut : 180 s (3 minutes). Si le serveur envoie un en-tête Retry-After plus long, il est respecté." }), el("div", { class: "span2" }, autoRetry.row)),
       el("h3", {}, "Énergie et CO₂"),
@@ -1490,7 +1648,9 @@ export async function init() {
         `Outils autorisés en permanence : ${s.approvedTools.length}. `,
         s.approvedTools.length ? el("button", { class: "btn small", type: "button", onclick: async () => (await store.saveSettings({ approvedTools: [] }), setNotice("Autorisations réinitialisées."), rerender()) }, "Tout réinitialiser") : null
       ),
-      el("h3", {}, "Sauvegarde de la configuration"),
+      el("h3", {}, "Sauvegarde chiffrée complète"),
+      bk,
+      el("h3", {}, "Export de la configuration (JSON, non chiffré)"),
       el("div", { class: "row", style: "margin-top:0" }, exportBtn, withSecrets.row),
       el("div", { class: "row" }, el("span", {}, "Importer :"), importInput),
       io,
@@ -1500,7 +1660,224 @@ export async function init() {
     );
   }
 
-  const RENDER = { providers: renderProviders, mcp: renderMcp, rag: renderRag, general: renderGeneral };
+  // ---- Prompts personnels et assistants (feature 016) ---------------------------------------------------
+
+  async function renderAssistantsTab(view) {
+    const cfg = await store.loadConfig();
+    const s = cfg.settings;
+    const prompts = s.userPrompts ?? [];
+    const assistants = s.assistants ?? [];
+    view.append(
+      el("h2", {}, "Prompts et assistants"),
+      el("h3", {}, "Prompts personnels (commandes /)"),
+      el("p", { class: "lead" }, "Tapez / dans le chat pour les insérer. Variables : {saisie} (texte tapé après la commande), {date}, {heure}, {page} et {sélection} (la page ou la sélection est jointe comme avec le bouton « Page »). Le texte est inséré dans la saisie : relisez-le avant d'envoyer."),
+      listWithForm({
+        items: prompts,
+        addLabel: "+ Nouveau prompt",
+        empty: "Aucun prompt.",
+        newItem: () => newPrompt(),
+        renderCard: (p, edit) =>
+          el(
+            "div",
+            { class: "card", dataset: { id: p.id } },
+            el("div", { class: "card-head" }, el("span", { class: "title" }, `/${p.name}`), el("span", { class: "muted" }, p.title)),
+            el("p", { class: "hint prompt-text" }, p.text.length > 160 ? `${p.text.slice(0, 160)}…` : p.text),
+            el(
+              "div",
+              { class: "card-actions" },
+              el("button", { class: "btn small", type: "button", onclick: edit }, "Modifier"),
+              confirmButton("Supprimer", "Confirmer la suppression", async () => {
+                await store.saveSettings({ userPrompts: prompts.filter((x) => x.id !== p.id) });
+                setNotice(`Prompt /${p.name} supprimé.`);
+                rerender();
+              })
+            )
+          ),
+        buildForm: (draft, isNew, close) => promptForm(draft, isNew, close, prompts),
+      }),
+      el("h3", {}, "Assistants"),
+      el("p", { class: "lead" }, "Un assistant regroupe un prompt système, un fournisseur et un modèle, des collections documentaires, la recherche web et les serveurs MCP utiles à un usage. Choisissez-le en un clic en haut du chat. La confirmation des outils reste celle des réglages généraux."),
+      listWithForm({
+        items: assistants,
+        addLabel: "+ Nouvel assistant",
+        empty: "Aucun assistant : le chat utilise les réglages généraux.",
+        newItem: () => newAssistant(),
+        renderCard: (a, edit) =>
+          el(
+            "div",
+            { class: "card", dataset: { id: a.id } },
+            el("div", { class: "card-head" }, el("span", { class: "title" }, `${a.emoji || "🤖"} ${a.name || "Sans nom"}`), s.activeAssistantId === a.id ? el("span", { class: "badge ok" }, "actif") : null),
+            el("p", { class: "hint" }, assistantSummary(a, cfg)),
+            el(
+              "div",
+              { class: "card-actions" },
+              el("button", { class: "btn small", type: "button", onclick: edit }, "Modifier"),
+              confirmButton("Supprimer", "Confirmer la suppression", async () => {
+                await store.saveSettings({ assistants: assistants.filter((x) => x.id !== a.id), ...(s.activeAssistantId === a.id ? { activeAssistantId: null } : {}) });
+                setNotice(`Assistant « ${a.name} » supprimé.`);
+                rerender();
+              })
+            )
+          ),
+        buildForm: (draft, isNew, close) => assistantForm(draft, isNew, close, cfg),
+      })
+    );
+  }
+
+  function promptForm(p, isNew, close, prompts) {
+    const msg = flashBox();
+    const name = el("input", { type: "text", value: p.name, placeholder: "ex. resume", spellcheck: false, autocomplete: "off" });
+    const title = el("input", { type: "text", value: p.title, placeholder: "ex. Résumer la page" });
+    const text = el("textarea", { rows: 6 });
+    text.value = p.text;
+    const save = async () => {
+      const n = name.value.trim().replace(/^\//, "");
+      if (!/^[\p{L}\p{N}_-]{1,32}$/u.test(n)) return msg.set("Nom de commande : lettres, chiffres, - ou _, 32 caractères au plus, sans espace.", "error");
+      if (prompts.some((x) => x.name === n && x.id !== p.id)) return msg.set(`La commande /${n} existe déjà.`, "error");
+      if (!text.value.trim()) return msg.set("Le texte du prompt est vide.", "error");
+      const item = { ...p, name: n, title: title.value.trim(), text: text.value };
+      await store.saveSettings({ userPrompts: isNew ? [...prompts, item] : prompts.map((x) => (x.id === p.id ? item : x)) });
+      setNotice(`Prompt /${n} enregistré.`);
+      rerender();
+    };
+    return el(
+      "div",
+      { class: "card form", "data-form": "prompt" },
+      el("div", { class: "grid" }, field("Commande", name, "Tapée après « / » dans le chat."), field("Titre", title), field("Texte du prompt", text, "Variables : {saisie} {date} {heure} {page} {sélection}", "span2")),
+      msg,
+      el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: save }, "Enregistrer"), el("button", { class: "btn", type: "button", onclick: close }, "Annuler"))
+    );
+  }
+
+  function assistantSummary(a, cfg) {
+    const prov = a.providerId ? cfg.providers.find((p) => p.id === a.providerId) : null;
+    return [
+      prov ? `${prov.name}${a.model ? ` · ${a.model}` : ""}` : a.providerId ? "fournisseur supprimé" : "fournisseur courant",
+      Array.isArray(a.ragCollectionIds) ? `${a.ragCollectionIds.length} collection(s)` : "collections par défaut",
+      { inherit: "web par défaut", on: "web activé", off: "web désactivé" }[a.webSearch] ?? "",
+      Array.isArray(a.mcpServerIds) ? `${a.mcpServerIds.length} serveur(s) MCP` : "tous les serveurs MCP",
+    ].join(" · ");
+  }
+
+  async function assistantForm(a, isNew, close, cfg) {
+    const msg = flashBox();
+    const name = el("input", { type: "text", value: a.name, placeholder: "ex. Juriste" });
+    const emoji = el("input", { type: "text", value: a.emoji, maxlength: 4, style: "width:4em" });
+    const sys = el("textarea", { rows: 5, placeholder: "Vide = prompt système des réglages généraux" });
+    sys.value = a.systemPrompt;
+    const prov = el("select", {}, el("option", { value: "", text: "— fournisseur courant —" }), ...cfg.providers.map((p) => el("option", { value: p.id, text: p.name || p.baseUrl })));
+    prov.value = a.providerId ?? "";
+    const model = el("input", { type: "text", value: a.model, placeholder: "vide = modèle habituel du fournisseur", list: "assistant-models" });
+    const models = el("datalist", { id: "assistant-models" });
+    const fillModels = () => {
+      const p = cfg.providers.find((x) => x.id === prov.value);
+      clear(models).append(...(p?.models ?? []).map((m) => el("option", { value: typeof m === "string" ? m : m.id })));
+    };
+    prov.addEventListener("change", fillModels);
+    fillModels();
+    const collections = await ragdb.listCollections();
+    const colInherit = check("Collections des réglages généraux", !Array.isArray(a.ragCollectionIds));
+    const colBoxes = collections.map((c) => ({ c, ...check(`${c.name} (${c.docCount} doc.)`, Array.isArray(a.ragCollectionIds) && a.ragCollectionIds.includes(c.id)) }));
+    const web = el("select", {}, el("option", { value: "inherit", text: "Comme les réglages généraux" }), el("option", { value: "on", text: "Activée" }), el("option", { value: "off", text: "Désactivée" }));
+    web.value = a.webSearch ?? "inherit";
+    const mcpAll = check("Tous les serveurs MCP activés", !Array.isArray(a.mcpServerIds));
+    const mcpBoxes = cfg.mcpServers.map((m) => ({ m, ...check(m.name || m.url, Array.isArray(a.mcpServerIds) && a.mcpServerIds.includes(m.id)) }));
+    const sync = () => {
+      for (const b of colBoxes) b.input.disabled = colInherit.input.checked;
+      for (const b of mcpBoxes) b.input.disabled = mcpAll.input.checked;
+    };
+    colInherit.input.addEventListener("change", sync);
+    mcpAll.input.addEventListener("change", sync);
+    sync();
+    const save = async () => {
+      if (!name.value.trim()) return msg.set("Donnez un nom à l'assistant.", "error");
+      const item = {
+        ...a,
+        name: name.value.trim().slice(0, 40),
+        emoji: emoji.value.trim() || "🤖",
+        systemPrompt: sys.value,
+        providerId: prov.value || null,
+        model: model.value.trim(),
+        ragCollectionIds: colInherit.input.checked ? null : colBoxes.filter((b) => b.input.checked).map((b) => b.c.id),
+        webSearch: web.value,
+        mcpServerIds: mcpAll.input.checked ? null : mcpBoxes.filter((b) => b.input.checked).map((b) => b.m.id),
+      };
+      const list = (await store.loadConfig()).settings.assistants ?? [];
+      await store.saveSettings({ assistants: isNew ? [...list, item] : list.map((x) => (x.id === a.id ? item : x)) });
+      setNotice(`Assistant « ${item.name} » enregistré.`);
+      rerender();
+    };
+    return el(
+      "div",
+      { class: "card form", "data-form": "assistant" },
+      el(
+        "div",
+        { class: "grid" },
+        field("Nom", name),
+        field("Emoji", emoji),
+        field("Prompt système", sys, "Remplace celui des réglages généraux pour cet assistant.", "span2"),
+        field("Fournisseur", prov),
+        field("Modèle", model),
+        field("Recherche web", web),
+        el("fieldset", { class: "span2" }, el("legend", {}, "Collections documentaires"), colInherit.row, ...(collections.length ? colBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucune collection (onglet RAG).")])),
+        el("fieldset", { class: "span2" }, el("legend", {}, "Serveurs MCP"), mcpAll.row, ...(cfg.mcpServers.length ? mcpBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucun serveur MCP.")]))
+      ),
+      models,
+      msg,
+      el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: save }, "Enregistrer"), el("button", { class: "btn", type: "button", onclick: close }, "Annuler"))
+    );
+  }
+
+  // ---- Bilan énergie cumulé (feature 020) ---------------------------------------------------------------
+
+  async function renderEnergy(view) {
+    const log = await store.loadEnergyLog();
+    const s = summarizeLog(log);
+    const stat = (label, v) =>
+      el(
+        "div",
+        { class: "card stat" },
+        el("div", { class: "stat-label" }, label),
+        el("div", { class: "stat-value" }, formatWh(v.wh)),
+        el("div", { class: "hint" }, `${formatG(v.g)} · ${v.n} réponse(s) · ${v.tokens.toLocaleString("fr-FR")} tokens`)
+      );
+    const max = Math.max(...s.days30.map((d) => d.wh), 1e-9);
+    const chart = el(
+      "div",
+      { class: "bars", role: "img", "aria-label": `Énergie par jour sur 30 jours, maximum ${formatWh(max)}` },
+      ...s.days30.map((d) =>
+        el("div", { class: "bar", title: `${new Date(`${d.day}T12:00:00`).toLocaleDateString("fr-FR", { dateStyle: "medium" })} : ${formatWh(d.wh)}`, style: `height:${Math.max(d.wh ? 2 : 0, Math.round((d.wh / max) * 100))}%` })
+      )
+    );
+    const rows = s.byModel.map((m) => el("tr", {}, el("td", {}, m.key), el("td", { class: "num" }, String(m.n)), el("td", { class: "num" }, formatWh(m.wh)), el("td", { class: "num" }, formatG(m.g))));
+    view.append(
+      el("h2", {}, "Bilan énergie et CO₂"),
+      el("p", { class: "lead" }, "Cumul des estimations affichées sous les réponses, calculé et conservé sur cet appareil uniquement (400 jours au plus). Supprimer une conversation ne modifie pas ce bilan."),
+      el("div", { class: "stats" }, stat("Aujourd'hui", s.today), stat("7 derniers jours", s.week), stat("Ce mois-ci", s.month), stat("Total", s.total)),
+      s.total.n
+        ? el("p", {}, `Au total, c'est comparable à : ${analogies(s.total.wh, s.total.g).slice(0, 3).join(" ; ")}.`)
+        : el("p", { class: "muted" }, "Aucune estimation enregistrée pour l'instant."),
+      el("h3", {}, "30 derniers jours"),
+      chart,
+      el("h3", {}, "Par fournisseur et modèle"),
+      rows.length
+        ? el("table", { class: "docs" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Fournisseur · modèle"), el("th", { scope: "col" }, "Réponses"), el("th", { scope: "col" }, "Énergie"), el("th", { scope: "col" }, "CO₂e"))), el("tbody", {}, ...rows))
+        : el("p", { class: "muted" }, "—"),
+      el("p", { class: "hint" }, "Ordres de grandeur (valeurs centrales des fourchettes, à un facteur 2 ou 3 près) : centre de données seulement, hors appareil, réseau, entraînement et fabrication du matériel."),
+      el(
+        "div",
+        { class: "row" },
+        el("button", { class: "btn", type: "button", onclick: () => download(document, `bilan-energie-${new Date().toISOString().slice(0, 10)}.csv`, logToCsv(log), "text/csv") }, "Exporter en CSV"),
+        confirmButton("Remettre à zéro", "Confirmer la remise à zéro", async () => {
+          await store.saveEnergyLog({ version: 1, days: {} });
+          setNotice("Bilan remis à zéro.");
+          rerender();
+        })
+      )
+    );
+  }
+
+  const RENDER = { providers: renderProviders, energy: renderEnergy, mcp: renderMcp, rag: renderRag, assistants: renderAssistantsTab, general: renderGeneral };
 
   // Clés enregistrées en clair par une version antérieure : chiffrées dès l'ouverture.
   await store.migrateSecrets().catch(() => {});

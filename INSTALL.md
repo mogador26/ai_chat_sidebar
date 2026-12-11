@@ -171,7 +171,7 @@ Si le serveur propose des **ressources** (documents, données), le modèle peut 
 
 Paramètres → **RAG** :
 1. *(Optionnel)* **Embeddings** : choisissez un fournisseur et un modèle d'embeddings (recherche hybride plus pertinente). Sans cela, la recherche est lexicale.
-2. Créez une **collection**, puis importez des fichiers : **PDF** (page par page), **Word (.docx)**, **OpenDocument (.odt, .odp)**, **PowerPoint (.pptx)**, texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Non lus : PDF scannés, PDF protégés par mot de passe, anciens `.doc` / `.ppt` / `.xls`, tableurs (enregistrez-les en `.docx`, `.odt` ou PDF texte).
+2. Créez une **collection**, puis importez des fichiers : **PDF** (page par page), **Word (.docx)**, **OpenDocument (.odt, .odp)**, **PowerPoint (.pptx)**, texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Tableurs **Excel (.xlsx)** et **OpenDocument (.ods)** : une section par feuille. Non lus : PDF scannés, PDF protégés par mot de passe, anciens `.doc` / `.ppt` / `.xls` (enregistrez-les en `.docx`, `.odt`, `.xlsx` ou PDF texte).
 3. Dans la barre latérale, bouton **Outils** → cochez la collection.
 4. Les réponses qui s'appuient sur la base affichent des renvois **[1]**, **[2]** : cliquez dessus pour voir l'extrait, le document, la page et le lien vers la source (liste **Sources** sous la réponse).
 
@@ -183,12 +183,34 @@ Paramètres → **RAG** :
 - Les pages ajoutées vont dans la collection **« Navigation »** (créée et activée au premier ajout ; autre collection : Paramètres → RAG → *Ajouts depuis le navigateur*). Réajouter une page remplace sa version précédente.
 - Sur Android, le menu du clic droit n'existe pas pour les extensions.
 
+### Prompts personnels et assistants
+
+- Tapez **/** au début de la saisie : vos prompts s'affichent (↑ ↓ pour choisir, Entrée ou Tab pour insérer, Échap pour fermer). `/traduire Good morning` + Entrée insère directement le prompt avec ce texte. Relisez puis envoyez.
+- Variables : `{saisie}` (texte tapé après la commande), `{date}`, `{heure}`, `{page}` et `{sélection}` (la page ou la sélection est jointe, comme avec le bouton « Page »).
+- **Paramètres → Prompts et assistants** : créez vos prompts (quatre exemples fournis) et vos **assistants** (prompt système, fournisseur et modèle, collections, recherche web, serveurs MCP). Le sélecteur en haut du chat les active en un clic ; « Par défaut » revient aux réglages généraux.
+
+### Historique, export et sauvegarde
+
+- Bouton **Historique** : la recherche porte sur le contenu des conversations ; l'icône de téléchargement exporte une conversation en Markdown, « Exporter tout » produit un fichier JSON.
+- **Paramètres → Général → Sauvegarde chiffrée complète** : cochez les contenus, choisissez une phrase de passe (12 caractères au moins) et créez le fichier `.aichat-backup`. Sur l'autre poste : choisissez le fichier, saisissez la phrase de passe, « Lire la sauvegarde », vérifiez le résumé puis « Restaurer » (Firefox demande l'accès aux serveurs restaurés). **Sans la phrase de passe, la sauvegarde est irrécupérable.**
+
+### Données sensibles
+
+Avant l'envoi, la question (et la page jointe) est examinée localement. Si des données sensibles sont trouvées, choisissez **Masquer et envoyer**, **Envoyer tel quel** ou **Annuler**. Réglages : Paramètres → Général → Données sensibles (demander / masquer automatiquement / ne pas contrôler ; exemption des fournisseurs locaux).
+
+### Longues conversations
+
+Le compteur à côté de la ligne d'état indique la taille estimée de la conversation et la limite du modèle. Au-delà de 80 %, les premiers échanges sont résumés automatiquement (note « messages résumés » dans la conversation). Si la limite de votre modèle n'est pas reconnue, indiquez-la dans Paramètres → Général → Longues conversations.
+
 ### Recherche web
 
 Paramètres → **Général** → **Recherche web** → cochez l'activation, choisissez le moteur (DuckDuckGo sans clé, SearXNG, Brave Search) → **Tester la recherche**. Firefox demande l'accès aux sites.
 Raccourci : bouton 🌐 de la barre latérale. La lecture de page (`web_fetch`) demande **toujours** confirmation.
 
 ### Indicateur énergie / CO₂
+
+Le cumul (jour, 7 jours, mois, total, par modèle, 30 derniers jours, export CSV) est dans **Paramètres → Énergie**.
+
 
 Activé par défaut sous chaque réponse. Paramètres → **Général** → **Énergie et CO₂** :
 - **Méthode de calcul** : EcoLogits (par défaut) ou SAEF ;
@@ -243,10 +265,12 @@ La désinstallation efface les réglages, tokens, conversations et collections R
 | « Certaines clés API n'ont pas pu être déchiffrées » | clé de chiffrement du navigateur perdue (données de l'extension effacées) | ressaisissez les clés concernées |
 | Signature : « Duplicate add-on ID found » | l'identifiant `gecko.id` appartient déjà à un autre module sur addons.mozilla.org (c'est le cas de l'exemple `@example.com`) | choisissez un identifiant à vous (variable `AMO_ADDON_ID` ou `manifest.json`) et gardez-le ensuite |
 | Import Chroma incomplet | base en mode WAL non synchronisée | fermez Chroma avant l'import |
+| « Impossible de déchiffrer : phrase de passe incorrecte ou fichier altéré » | mauvaise phrase de passe, fichier tronqué ou modifié | ressaisissez la phrase exacte ; sinon le fichier est inutilisable |
+| La réponse échoue : « limite de contexte » | conversation trop longue pour le modèle | nouvelle conversation, ou limite réelle du modèle dans Paramètres → Général → Longues conversations |
 | « Impossible de lire cette page » | page interne de Firefox (`about:`), lecteur PDF intégré, boutique d'extensions, site protégé | copiez le texte dans la saisie, ou enregistrez le PDF et importez-le dans la base documentaire |
 | « Accès aux pages refusé » (bouton Page) | autorisation d'accès aux sites refusée | utilisez le clic droit → « Discuter de cette page », ou réessayez et acceptez |
 | « PDF sans texte (document scanné ?) » | PDF composé d'images | passez-le dans un logiciel de reconnaissance de caractères (OCR) puis réimportez |
-| « ancien format Office … ou document chiffré » | `.doc`, `.ppt`, `.xls` ou fichier protégé | enregistrez-le en `.docx`, `.odt`, `.pptx` ou PDF |
+| « ancien format Office … ou document chiffré » | `.doc`, `.ppt`, `.xls` ou fichier protégé | enregistrez-le en `.docx`, `.odt`, `.pptx`, `.xlsx`, `.ods` ou PDF |
 
 Pour les erreurs techniques : `about:debugging` → AI Chat Sidebar → **Examiner** → onglet **Console**.
 
