@@ -8,11 +8,12 @@ Instructions pour tout agent de développement (assistant IA de code, quel qu'il
 
 ## 1. Le projet
 
-**AI Chat Sidebar** : extension Firefox (Manifest V3) de chat avec des LLM (API compatibles OpenAI et Anthropic), outils MCP, RAG local (dont import ChromaDB), recherche web, indicateur énergie / CO₂, envoi par e-mail via la messagerie de l'utilisateur, clés API chiffrées.
+**AI Chat Sidebar** : extension Firefox (Manifest V3) de chat avec des LLM (API compatibles OpenAI et Anthropic), outils MCP (outils, ressources, prompts), RAG local (PDF, Office, tableurs, ChromaDB, pages capturées, citations cliquables), recherche web, contexte de page et menu du clic droit, masquage des données sensibles, prompts personnels et assistants, résumé des longues conversations, sauvegarde chiffrée, indicateur et bilan énergie / CO₂, envoi par e-mail via la messagerie de l'utilisateur, clés API chiffrées.
 
 - **Langue** : interface, messages d'erreur, documentation et specs **en français**.
 - **Pas d'étape de build** : modules ES natifs, aucune dépendance d'exécution ; le dossier est chargeable tel quel dans Firefox.
-- **Cibles** : Firefox ≥ 140 (bureau), Firefox Android ≥ 142 (mode onglet, non testé).
+- **Cibles** : Firefox ≥ 140 (bureau), Firefox Android ≥ 142 (mode onglet, vérification manuelle uniquement).
+- **Accessibilité** : WCAG 2.1 AA (constitution, principe VI) ; audit axe-core bloquant en CI.
 
 ### Arborescence
 
