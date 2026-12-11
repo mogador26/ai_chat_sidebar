@@ -75,7 +75,7 @@ async function boot(hash = "") {
 
 test("options : onglets et état vide", async () => {
   await boot();
-  assert.equal($$("#tabs button").length, 5);
+  assert.equal($$("#tabs button").length, 6);
   assert.equal($("#tabs button[aria-selected=true]").dataset.tab, "providers");
   assert.match($("#app").textContent, /Aucun fournisseur/);
   const app = await init();
@@ -726,4 +726,30 @@ test("options : prompts personnels (création, validation, suppression) et assis
   const [a] = (await store.loadConfig()).settings.assistants;
   assert.deepEqual([a.name, a.systemPrompt, a.ragCollectionIds, a.webSearch, a.mcpServerIds], ["Juriste", "Tu es juriste.", [col.id], "off", ["s1"]]);
   await waitFor(() => /1 collection\(s\) · web désactivé · 1 serveur\(s\) MCP/.test(document.body.textContent), { label: "résumé de la carte" });
+});
+
+// ---- Feature 020 : bilan énergie cumulé -------------------------------------------------------------------
+
+test("options : onglet Énergie — totaux, tableau par modèle, export CSV, remise à zéro", async () => {
+  installDom("#energy");
+  await reset();
+  const today = new Date();
+  const k = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  await store.saveEnergyLog({ version: 1, days: { [k]: { "Mock · m1": { n: 3, wh: 1.5, g: 0.6, tokens: 900 }, "Autre · m2": { n: 1, wh: 0.5, g: 0.2, tokens: 100 } } } });
+  const blobs = [];
+  globalThis.URL.createObjectURL = (b) => (blobs.push(b), "blob:test");
+  await init();
+  await waitFor(() => $(".stats"), { label: "onglet énergie" });
+  const stats = $$(".stat").map((n) => n.textContent);
+  assert.match(stats[0], /Aujourd'hui2 Wh/);
+  assert.match(stats[3], /4 réponse\(s\) · 1\s000 tokens/);
+  assert.deepEqual($$("table.docs tbody tr").map((r) => r.firstChild.textContent), ["Mock · m1", "Autre · m2"]);
+  assert.equal($$(".bars .bar").length, 30);
+  byText("button", "Exporter en CSV").click();
+  assert.match(await blobs[0].text(), /^jour;fournisseur et modèle/);
+  const resetBtn = byText("button", "Remettre à zéro");
+  resetBtn.click();
+  resetBtn.click();
+  await waitFor(async () => !Object.keys((await store.loadEnergyLog()).days).length, { label: "remise à zéro" });
+  globalThis.URL.createObjectURL = () => "blob:test";
 });

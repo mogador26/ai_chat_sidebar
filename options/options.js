@@ -1,5 +1,8 @@
 // Page de paramètres : fournisseurs IA (URL + token), serveurs MCP, RAG, réglages généraux.
 import { newPrompt, newAssistant } from "../lib/assistants.js";
+import { summarizeLog, logToCsv } from "../lib/energylog.js";
+import { formatWh, formatG, analogies } from "../lib/energy.js";
+import { download } from "../lib/history.js";
 import { el, clear } from "../lib/dom.js";
 import * as store from "../lib/storage.js";
 import { listModelsDetailed, embed, describeError, kindOf, chatModels, embeddingModels } from "../lib/llm.js";
@@ -1705,7 +1708,56 @@ export async function init() {
     );
   }
 
-  const RENDER = { providers: renderProviders, mcp: renderMcp, rag: renderRag, assistants: renderAssistantsTab, general: renderGeneral };
+  // ---- Bilan énergie cumulé (feature 020) ---------------------------------------------------------------
+
+  async function renderEnergy(view) {
+    const log = await store.loadEnergyLog();
+    const s = summarizeLog(log);
+    const stat = (label, v) =>
+      el(
+        "div",
+        { class: "card stat" },
+        el("div", { class: "stat-label" }, label),
+        el("div", { class: "stat-value" }, formatWh(v.wh)),
+        el("div", { class: "hint" }, `${formatG(v.g)} · ${v.n} réponse(s) · ${v.tokens.toLocaleString("fr-FR")} tokens`)
+      );
+    const max = Math.max(...s.days30.map((d) => d.wh), 1e-9);
+    const chart = el(
+      "div",
+      { class: "bars", role: "img", "aria-label": `Énergie par jour sur 30 jours, maximum ${formatWh(max)}` },
+      ...s.days30.map((d) =>
+        el("div", { class: "bar", title: `${new Date(`${d.day}T12:00:00`).toLocaleDateString("fr-FR", { dateStyle: "medium" })} : ${formatWh(d.wh)}`, style: `height:${Math.max(d.wh ? 2 : 0, Math.round((d.wh / max) * 100))}%` })
+      )
+    );
+    const rows = s.byModel.map((m) => el("tr", {}, el("td", {}, m.key), el("td", { class: "num" }, String(m.n)), el("td", { class: "num" }, formatWh(m.wh)), el("td", { class: "num" }, formatG(m.g))));
+    view.append(
+      el("h2", {}, "Bilan énergie et CO₂"),
+      el("p", { class: "lead" }, "Cumul des estimations affichées sous les réponses, calculé et conservé sur cet appareil uniquement (400 jours au plus). Supprimer une conversation ne modifie pas ce bilan."),
+      el("div", { class: "stats" }, stat("Aujourd'hui", s.today), stat("7 derniers jours", s.week), stat("Ce mois-ci", s.month), stat("Total", s.total)),
+      s.total.n
+        ? el("p", {}, `Au total, c'est comparable à : ${analogies(s.total.wh, s.total.g).slice(0, 3).join(" ; ")}.`)
+        : el("p", { class: "muted" }, "Aucune estimation enregistrée pour l'instant."),
+      el("h3", {}, "30 derniers jours"),
+      chart,
+      el("h3", {}, "Par fournisseur et modèle"),
+      rows.length
+        ? el("table", { class: "docs" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Fournisseur · modèle"), el("th", { scope: "col" }, "Réponses"), el("th", { scope: "col" }, "Énergie"), el("th", { scope: "col" }, "CO₂e"))), el("tbody", {}, ...rows))
+        : el("p", { class: "muted" }, "—"),
+      el("p", { class: "hint" }, "Ordres de grandeur (valeurs centrales des fourchettes, à un facteur 2 ou 3 près) : centre de données seulement, hors appareil, réseau, entraînement et fabrication du matériel."),
+      el(
+        "div",
+        { class: "row" },
+        el("button", { class: "btn", type: "button", onclick: () => download(document, `bilan-energie-${new Date().toISOString().slice(0, 10)}.csv`, logToCsv(log), "text/csv") }, "Exporter en CSV"),
+        confirmButton("Remettre à zéro", "Confirmer la remise à zéro", async () => {
+          await store.saveEnergyLog({ version: 1, days: {} });
+          setNotice("Bilan remis à zéro.");
+          rerender();
+        })
+      )
+    );
+  }
+
+  const RENDER = { providers: renderProviders, energy: renderEnergy, mcp: renderMcp, rag: renderRag, assistants: renderAssistantsTab, general: renderGeneral };
 
   // Clés enregistrées en clair par une version antérieure : chiffrées dès l'ouverture.
   await store.migrateSecrets().catch(() => {});

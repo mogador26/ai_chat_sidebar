@@ -819,6 +819,7 @@ export async function init() {
         notice(ev.message, "warn");
         break;
       case "energy": {
+        store.recordEnergy(ev.report); // bilan cumulé (feature 020)
         const v = (ev.message && viewByMsg.get(ev.message)) || current;
         if (v?.root.isConnected) v.setEnergy(ev.report);
         save();

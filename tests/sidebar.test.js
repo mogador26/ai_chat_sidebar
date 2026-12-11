@@ -1149,3 +1149,28 @@ test("sidebar : longue conversation — compteur, résumé des anciens échanges
     await llm.close();
   }
 });
+
+// ---- Feature 020 : bilan énergie cumulé -------------------------------------------------------------------
+
+test("sidebar : chaque estimation de réponse alimente le journal local, qui survit à la suppression de la conversation", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Une réponse de quelques mots."));
+  try {
+    const app = await boot({ llm, settings: { showEnergy: true } });
+    await store.saveEnergyLog({ version: 1, days: {} });
+    submit(app, "Bonjour");
+    await waitFor(() => !app.state.running && $(".energy"), { label: "bilan affiché" });
+    const log = await waitFor(async () => {
+      const l = await store.loadEnergyLog();
+      return Object.keys(l.days).length ? l : null;
+    }, { label: "journal" });
+    const [day] = Object.values(log.days);
+    const [entry] = Object.entries(day);
+    assert.equal(entry[0], "Mock · m1");
+    assert.equal(entry[1].n, 1);
+    assert.ok(entry[1].wh > 0);
+    await store.deleteAllConversations();
+    assert.equal(Object.keys((await store.loadEnergyLog()).days).length, 1);
+  } finally {
+    await llm.close();
+  }
+});
