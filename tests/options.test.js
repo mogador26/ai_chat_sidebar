@@ -75,7 +75,7 @@ async function boot(hash = "") {
 
 test("options : onglets et état vide", async () => {
   await boot();
-  assert.equal($$("#tabs button").length, 4);
+  assert.equal($$("#tabs button").length, 5);
   assert.equal($("#tabs button[aria-selected=true]").dataset.tab, "providers");
   assert.match($("#app").textContent, /Aucun fournisseur/);
   const app = await init();
@@ -681,4 +681,48 @@ test("options : RAG — import PDF (numéros de page), Word, OpenDocument ; form
   assert.ok(pdfHit, JSON.stringify(hits.results));
   assert.equal(pdfHit.page, 1); // extrait unique : commence page 1 (le découpage par page est testé dans docextract.test.js)
   delete globalThis.__AICHAT_LOAD_PDFJS__;
+});
+
+// ---- Feature 016 : prompts personnels et assistants -------------------------------------------------------
+
+test("options : prompts personnels (création, validation, suppression) et assistant (collections, web, MCP)", async () => {
+  await boot("#assistants");
+  await waitFor(() => byText("button", "+ Nouveau prompt"), { label: "onglet" });
+  assert.equal($$("[data-id^=pr_]").length, 4, "exemples fournis");
+  byText("button", "+ Nouveau prompt").click();
+  set(fieldInput("[data-form=prompt]", "Commande"), "mauvais nom");
+  set(fieldInput("[data-form=prompt]", "Texte du prompt"), "Bonjour {saisie}");
+  byText("[data-form=prompt] button", "Enregistrer").click();
+  await waitFor(() => /sans espace/.test(flashText()), { label: "validation du nom" });
+  set(fieldInput("[data-form=prompt]", "Commande"), "/resume");
+  byText("[data-form=prompt] button", "Enregistrer").click();
+  await waitFor(() => /existe déjà/.test(flashText()), { label: "doublon" });
+  set(fieldInput("[data-form=prompt]", "Commande"), "salut");
+  set(fieldInput("[data-form=prompt]", "Titre"), "Saluer");
+  byText("[data-form=prompt] button", "Enregistrer").click();
+  await waitFor(async () => (await store.loadConfig()).settings.userPrompts.some((p) => p.name === "salut"), { label: "prompt enregistré" });
+
+  const col = await ragdb.createCollection("Juridique");
+  await store.saveMcpServers([store.newMcpServer({ id: "s1", name: "Légifrance", url: "https://mcp.example/mcp" }), store.newMcpServer({ id: "s2", name: "Autre", url: "https://autre.example/mcp" })]);
+  await init();
+  await waitFor(() => byText("button", "+ Nouvel assistant"), { label: "onglet rechargé" });
+  byText("button", "+ Nouvel assistant").click();
+  await waitFor(() => $("[data-form=assistant]"), { label: "formulaire assistant" });
+  set(fieldInput("[data-form=assistant]", "Nom"), "Juriste");
+  set(fieldInput("[data-form=assistant]", "Prompt système"), "Tu es juriste.");
+  set(fieldInput("[data-form=assistant]", "Recherche web"), "off");
+  const boxes = $$("[data-form=assistant] fieldset label.check");
+  const clickLabel = (t) => {
+    const b = boxes.find((l) => l.textContent.includes(t)).querySelector("input");
+    b.click();
+  };
+  clickLabel("Collections des réglages généraux");
+  clickLabel("Juridique");
+  clickLabel("Tous les serveurs MCP");
+  clickLabel("Légifrance");
+  byText("[data-form=assistant] button", "Enregistrer").click();
+  await waitFor(async () => (await store.loadConfig()).settings.assistants.length === 1, { label: "assistant enregistré" });
+  const [a] = (await store.loadConfig()).settings.assistants;
+  assert.deepEqual([a.name, a.systemPrompt, a.ragCollectionIds, a.webSearch, a.mcpServerIds], ["Juriste", "Tu es juriste.", [col.id], "off", ["s1"]]);
+  await waitFor(() => /1 collection\(s\) · web désactivé · 1 serveur\(s\) MCP/.test(document.body.textContent), { label: "résumé de la carte" });
 });

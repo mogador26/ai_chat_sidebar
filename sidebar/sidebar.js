@@ -9,6 +9,7 @@ import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings } from "../lib/assistants.js";
 import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
 import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider } from "../lib/redact.js";
 import { ACTIONS, EXTRACT_SCRIPT, makeContext, contextLabel, composeUserContent, captureName, CAPTURE_CHAR_LIMIT } from "../lib/pagecontext.js";
@@ -58,6 +59,8 @@ export async function init() {
     lockSlot: $("lock-slot"),
     contextSlot: $("context-slot"),
     redactSlot: $("redact-slot"),
+    assistant: $("assistant"),
+    slashMenu: $("slash-menu"),
     btnPage: $("btn-page"),
   };
   const services = createServices();
@@ -828,7 +831,7 @@ export async function init() {
     clearRateLimit();
     setBusy(true);
     state.abort = new AbortController();
-    const settings = state.cfg.settings;
+    const settings = effectiveSettings(state.cfg.settings); // assistant actif (feature 016)
     const retrieve =
       settings.ragAutoInject && settings.ragCollectionIds.length
         ? (q) => services.ragSearch({ collectionIds: settings.ragCollectionIds, query: q, topK: settings.ragTopK })
@@ -888,6 +891,7 @@ export async function init() {
     }
     state.conv.providerId = provider.id;
     state.conv.model = model;
+    state.conv.assistantId = state.cfg.settings.activeAssistantId ?? null;
     const ctx = state.pageCtx;
     const msg = { role: "user", content: composeUserContent(text, ctx), ts: Date.now() };
     // Feature 014 : données sensibles détectées → l'utilisateur choisit (ou masquage automatique selon le réglage)
@@ -1007,6 +1011,12 @@ export async function init() {
   ui.btnPage.hidden = mode === "tab";
   ui.btnPage.addEventListener("click", () => {
     if (state.pageCtx) return setPageContext(null);
+    attachPage("selection");
+  });
+
+  /** Joint la page ou la sélection. À appeler DIRECTEMENT depuis un geste de l'utilisateur (autorisation). */
+  function attachPage(prefer) {
+    if (mode === "tab") return notice("En onglet, le chat ne peut pas lire une autre page : utilisez la barre latérale ou le clic droit.", "warn");
     const perm =
       mode === "popup" || !ext()?.permissions?.request
         ? Promise.resolve(true)
@@ -1019,12 +1029,12 @@ export async function init() {
       } catch {
         return notice(UNREADABLE, "warn");
       }
-      const ctx = makeContext(page);
+      const ctx = makeContext(page, { prefer });
       if (!ctx) return notice("Cette page ne contient pas de texte lisible.", "warn");
       setPageContext(ctx, page);
       ui.input.focus();
     });
-  });
+  }
 
   /** Ajoute la page ou la sélection à la collection de navigation (créée au besoin). */
   async function capture(action, page) {
@@ -1136,6 +1146,13 @@ export async function init() {
     if (!c) return;
     state.conv = c;
     await store.setLastConversationId(c.id);
+    // La conversation retient son assistant (feature 016)
+    if (c.assistantId !== undefined && c.assistantId !== state.cfg.settings.activeAssistantId && (c.assistantId === null || (state.cfg.settings.assistants ?? []).some((a) => a.id === c.assistantId))) {
+      await patchSettings({ activeAssistantId: c.assistantId });
+      renderAssistants();
+      updateWebBtn();
+      refreshTools(true);
+    }
     renderConversation();
     renderSelectors();
     closePanel();
@@ -1332,7 +1349,7 @@ export async function init() {
   }
 
   function updateWebBtn() {
-    const on = !!state.cfg.settings.webSearchEnabled;
+    const on = !!effectiveSettings(state.cfg.settings).webSearchEnabled;
     ui.btnWeb.setAttribute("aria-pressed", String(on));
     ui.btnWeb.title = on ? "Recherche web activée (cliquer pour désactiver)" : "Recherche web désactivée (cliquer pour activer)";
   }
@@ -1503,12 +1520,117 @@ export async function init() {
     ui.input.style.height = "auto";
     ui.input.style.height = `${Math.min(ui.input.scrollHeight, Math.round((globalThis.innerHeight || 600) * 0.4))}px`;
   }
-  ui.input.addEventListener("input", autosize);
+  // ---- Commandes « / » : prompts personnels (feature 016) ----------------------------------------------
+  const slash = { items: [], active: 0 };
+  function closeSlash() {
+    slash.items = [];
+    ui.slashMenu.hidden = true;
+    clear(ui.slashMenu);
+    ui.input.removeAttribute("aria-activedescendant");
+  }
+  function paintSlash() {
+    clear(ui.slashMenu);
+    slash.items.forEach((p, i) => {
+      const li = el(
+        "li",
+        { id: `slash-${i}`, role: "option", "aria-selected": String(i === slash.active), class: i === slash.active ? "active" : "" },
+        el("span", { class: "slash-name" }, `/${p.name}`),
+        el("span", { class: "slash-title" }, p.title || "")
+      );
+      // mousedown : garde le focus dans la saisie ; le choix reste un geste de l'utilisateur (autorisation « Page »)
+      li.addEventListener("mousedown", (e) => e.preventDefault());
+      li.addEventListener("click", () => chooseSlash(i));
+      ui.slashMenu.append(li);
+    });
+    ui.slashMenu.hidden = !slash.items.length;
+    if (slash.items.length) ui.input.setAttribute("aria-activedescendant", `slash-${slash.active}`);
+    else ui.input.removeAttribute("aria-activedescendant");
+  }
+  function updateSlash() {
+    slash.items = matchPrompts(state.cfg.settings.userPrompts, ui.input.value);
+    slash.active = Math.min(slash.active, Math.max(0, slash.items.length - 1));
+    if (!slash.items.length) return closeSlash();
+    paintSlash();
+  }
+  /** Insère le prompt choisi (variables remplacées) ; rien n'est envoyé. */
+  function chooseSlash(i, rest = "") {
+    const p = slash.items[i];
+    closeSlash();
+    if (!p) return;
+    applyPrompt(p, rest);
+  }
+  function applyPrompt(p, rest) {
+    const { text, attach } = expandPrompt(p, { rest });
+    ui.input.value = text;
+    autosize();
+    ui.input.focus();
+    if (attach && !state.pageCtx) attachPage(attach); // dans le même geste (clic ou touche) que le choix
+    setStatus(`Prompt « ${p.title || p.name} » inséré : relisez-le puis envoyez.`);
+  }
+
+  ui.input.addEventListener("input", () => {
+    autosize();
+    updateSlash();
+  });
   ui.input.addEventListener("keydown", (e) => {
+    if (!ui.slashMenu.hidden && slash.items.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        slash.active = (slash.active + (e.key === "ArrowDown" ? 1 : slash.items.length - 1)) % slash.items.length;
+        return paintSlash();
+      }
+      if ((e.key === "Enter" && !e.shiftKey && !e.isComposing) || e.key === "Tab") {
+        e.preventDefault();
+        return chooseSlash(slash.active);
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        return closeSlash();
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
+      // « /commande texte » + Entrée : le prompt est inséré (à relire), pas envoyé
+      const cmd = parseCommand(ui.input.value.trim());
+      const p = cmd && (state.cfg.settings.userPrompts ?? []).find((x) => x.name === cmd.name);
+      if (p) return applyPrompt(p, cmd.rest);
       ui.form.requestSubmit();
     }
+  });
+  ui.input.addEventListener("blur", () => setTimeout(closeSlash, 150));
+
+  // ---- Assistants (feature 016) ------------------------------------------------------------------------
+  function renderAssistants() {
+    const list = state.cfg.settings.assistants ?? [];
+    clear(ui.assistant);
+    ui.assistant.hidden = !list.length;
+    if (!list.length) return;
+    ui.assistant.append(el("option", { value: "", text: "⚙️ Par défaut" }), ...list.map((a) => el("option", { value: a.id, text: `${a.emoji || "🤖"} ${a.name || "Sans nom"}` })));
+    ui.assistant.value = activeAssistant(state.cfg.settings)?.id ?? "";
+  }
+  ui.assistant.addEventListener("change", async () => {
+    const id = ui.assistant.value || null;
+    const a = (state.cfg.settings.assistants ?? []).find((x) => x.id === id) ?? null;
+    // Recherche web imposée par l'assistant : accès demandé tout de suite, dans le geste de l'utilisateur
+    if (a?.webSearch === "on" && api?.permissions?.request && webOrigins(state.cfg.settings).length)
+      Promise.resolve(api.permissions.request({ origins: webOrigins(state.cfg.settings) })).catch(() => false);
+    const patch = { activeAssistantId: id };
+    if (a?.providerId) {
+      const p = enabledProviders().find((x) => x.id === a.providerId);
+      if (p) {
+        const model = a.model || pickModel(p);
+        Object.assign(patch, { activeProviderId: p.id, activeModel: model, modelByProvider: { ...state.cfg.settings.modelByProvider, [p.id]: model } });
+        if (state.conv) Object.assign(state.conv, { providerId: p.id, model });
+      } else notice(`Le fournisseur de l'assistant « ${a.name} » n'existe plus : le fournisseur courant est conservé.`, "warn");
+    }
+    if (state.conv) state.conv.assistantId = id;
+    await patchSettings(patch);
+    renderSelectors();
+    updateWebBtn();
+    refreshTools(true);
+    setStatus(a ? `Assistant « ${a.name} » : appliqué à la prochaine question.` : "Réglages par défaut.");
+    if (state.conv?.messages.length) save();
   });
   ui.form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1526,6 +1648,8 @@ export async function init() {
   $("btn-tools").addEventListener("click", () => openPanel("tools"));
   ui.btnWeb.addEventListener("click", () => {
     const s = state.cfg.settings;
+    const a = activeAssistant(s);
+    if (a && a.webSearch !== "inherit") return notice(`La recherche web est ${a.webSearch === "on" ? "activée" : "désactivée"} par l'assistant « ${a.name} » (Paramètres → Prompts et assistants).`, "warn");
     const turnOn = !s.webSearchEnabled;
     // La demande d'autorisation doit partir de façon synchrone depuis le clic.
     const perm =
@@ -1550,6 +1674,7 @@ export async function init() {
     applyTitle();
     renderLock();
     renderSelectors();
+    renderAssistants();
     updateBadge();
     updateWebBtn();
     scheduleRefresh();
@@ -1565,6 +1690,7 @@ export async function init() {
   setBusy(false);
   updateWebBtn();
   renderSelectors();
+  renderAssistants();
   const lastId = await store.getLastConversationId();
   const last = lastId ? await store.loadConversation(lastId) : null;
   if (last) {

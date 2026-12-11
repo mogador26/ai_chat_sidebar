@@ -11,6 +11,7 @@
   <header id="top">
     <div class="app-title" id="app-title" hidden></div>
     <div id="lock-slot"></div>
+    <select id="assistant" title="Assistant" aria-label="Assistant" hidden></select>
     <div class="selectors">
       <select id="provider" title="Fournisseur" aria-label="Fournisseur"></select>
       <select id="model" title="Modèle" aria-label="Modèle"></select>
@@ -36,8 +37,9 @@
     <div id="status" role="status"></div>
     <div id="redact-slot" hidden></div>
     <div id="context-slot" hidden></div>
+    <ul id="slash-menu" role="listbox" aria-label="Prompts personnels" hidden></ul>
     <form id="composer">
-      <textarea id="input" rows="1" placeholder="Écrire un message…" aria-label="Message"></textarea>
+      <textarea id="input" rows="1" placeholder="Écrire un message… (/ pour vos prompts)" aria-label="Message" aria-autocomplete="list" aria-controls="slash-menu"></textarea>
       <button id="send" class="btn primary" type="submit" title="Envoyer (Entrée)"></button>
     </form>
   </footer>

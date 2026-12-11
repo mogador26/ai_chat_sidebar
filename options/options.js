@@ -1,4 +1,5 @@
 // Page de paramètres : fournisseurs IA (URL + token), serveurs MCP, RAG, réglages généraux.
+import { newPrompt, newAssistant } from "../lib/assistants.js";
 import { el, clear } from "../lib/dom.js";
 import * as store from "../lib/storage.js";
 import { listModelsDetailed, embed, describeError, kindOf, chatModels, embeddingModels } from "../lib/llm.js";
@@ -173,8 +174,13 @@ function listWithForm({ items, addLabel, newItem, renderCard, buildForm, empty }
   const host = el("div");
   const close = () => clear(host);
   const open = (item, isNew) => {
-    clear(host).append(buildForm(structuredClone(item), isNew, close));
-    host.scrollIntoView?.({ block: "nearest" });
+    const showForm = (form) => {
+      clear(host).append(form);
+      host.scrollIntoView?.({ block: "nearest" });
+    };
+    const f = buildForm(structuredClone(item), isNew, close);
+    if (f instanceof Promise) f.then(showForm);
+    else showForm(f);
   };
   if (!items.length && empty) cards.append(el("p", { class: "muted" }, empty));
   for (const it of items) cards.append(renderCard(it, () => open(it, false)));
@@ -1520,7 +1526,175 @@ export async function init() {
     );
   }
 
-  const RENDER = { providers: renderProviders, mcp: renderMcp, rag: renderRag, general: renderGeneral };
+  // ---- Prompts personnels et assistants (feature 016) ---------------------------------------------------
+
+  async function renderAssistantsTab(view) {
+    const cfg = await store.loadConfig();
+    const s = cfg.settings;
+    const prompts = s.userPrompts ?? [];
+    const assistants = s.assistants ?? [];
+    view.append(
+      el("h2", {}, "Prompts et assistants"),
+      el("h3", {}, "Prompts personnels (commandes /)"),
+      el("p", { class: "lead" }, "Tapez / dans le chat pour les insérer. Variables : {saisie} (texte tapé après la commande), {date}, {heure}, {page} et {sélection} (la page ou la sélection est jointe comme avec le bouton « Page »). Le texte est inséré dans la saisie : relisez-le avant d'envoyer."),
+      listWithForm({
+        items: prompts,
+        addLabel: "+ Nouveau prompt",
+        empty: "Aucun prompt.",
+        newItem: () => newPrompt(),
+        renderCard: (p, edit) =>
+          el(
+            "div",
+            { class: "card", dataset: { id: p.id } },
+            el("div", { class: "card-head" }, el("span", { class: "title" }, `/${p.name}`), el("span", { class: "muted" }, p.title)),
+            el("p", { class: "hint prompt-text" }, p.text.length > 160 ? `${p.text.slice(0, 160)}…` : p.text),
+            el(
+              "div",
+              { class: "card-actions" },
+              el("button", { class: "btn small", type: "button", onclick: edit }, "Modifier"),
+              confirmButton("Supprimer", "Confirmer la suppression", async () => {
+                await store.saveSettings({ userPrompts: prompts.filter((x) => x.id !== p.id) });
+                setNotice(`Prompt /${p.name} supprimé.`);
+                rerender();
+              })
+            )
+          ),
+        buildForm: (draft, isNew, close) => promptForm(draft, isNew, close, prompts),
+      }),
+      el("h3", {}, "Assistants"),
+      el("p", { class: "lead" }, "Un assistant regroupe un prompt système, un fournisseur et un modèle, des collections documentaires, la recherche web et les serveurs MCP utiles à un usage. Choisissez-le en un clic en haut du chat. La confirmation des outils reste celle des réglages généraux."),
+      listWithForm({
+        items: assistants,
+        addLabel: "+ Nouvel assistant",
+        empty: "Aucun assistant : le chat utilise les réglages généraux.",
+        newItem: () => newAssistant(),
+        renderCard: (a, edit) =>
+          el(
+            "div",
+            { class: "card", dataset: { id: a.id } },
+            el("div", { class: "card-head" }, el("span", { class: "title" }, `${a.emoji || "🤖"} ${a.name || "Sans nom"}`), s.activeAssistantId === a.id ? el("span", { class: "badge ok" }, "actif") : null),
+            el("p", { class: "hint" }, assistantSummary(a, cfg)),
+            el(
+              "div",
+              { class: "card-actions" },
+              el("button", { class: "btn small", type: "button", onclick: edit }, "Modifier"),
+              confirmButton("Supprimer", "Confirmer la suppression", async () => {
+                await store.saveSettings({ assistants: assistants.filter((x) => x.id !== a.id), ...(s.activeAssistantId === a.id ? { activeAssistantId: null } : {}) });
+                setNotice(`Assistant « ${a.name} » supprimé.`);
+                rerender();
+              })
+            )
+          ),
+        buildForm: (draft, isNew, close) => assistantForm(draft, isNew, close, cfg),
+      })
+    );
+  }
+
+  function promptForm(p, isNew, close, prompts) {
+    const msg = flashBox();
+    const name = el("input", { type: "text", value: p.name, placeholder: "ex. resume", spellcheck: false, autocomplete: "off" });
+    const title = el("input", { type: "text", value: p.title, placeholder: "ex. Résumer la page" });
+    const text = el("textarea", { rows: 6 });
+    text.value = p.text;
+    const save = async () => {
+      const n = name.value.trim().replace(/^\//, "");
+      if (!/^[\p{L}\p{N}_-]{1,32}$/u.test(n)) return msg.set("Nom de commande : lettres, chiffres, - ou _, 32 caractères au plus, sans espace.", "error");
+      if (prompts.some((x) => x.name === n && x.id !== p.id)) return msg.set(`La commande /${n} existe déjà.`, "error");
+      if (!text.value.trim()) return msg.set("Le texte du prompt est vide.", "error");
+      const item = { ...p, name: n, title: title.value.trim(), text: text.value };
+      await store.saveSettings({ userPrompts: isNew ? [...prompts, item] : prompts.map((x) => (x.id === p.id ? item : x)) });
+      setNotice(`Prompt /${n} enregistré.`);
+      rerender();
+    };
+    return el(
+      "div",
+      { class: "card form", "data-form": "prompt" },
+      el("div", { class: "grid" }, field("Commande", name, "Tapée après « / » dans le chat."), field("Titre", title), field("Texte du prompt", text, "Variables : {saisie} {date} {heure} {page} {sélection}", "span2")),
+      msg,
+      el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: save }, "Enregistrer"), el("button", { class: "btn", type: "button", onclick: close }, "Annuler"))
+    );
+  }
+
+  function assistantSummary(a, cfg) {
+    const prov = a.providerId ? cfg.providers.find((p) => p.id === a.providerId) : null;
+    return [
+      prov ? `${prov.name}${a.model ? ` · ${a.model}` : ""}` : a.providerId ? "fournisseur supprimé" : "fournisseur courant",
+      Array.isArray(a.ragCollectionIds) ? `${a.ragCollectionIds.length} collection(s)` : "collections par défaut",
+      { inherit: "web par défaut", on: "web activé", off: "web désactivé" }[a.webSearch] ?? "",
+      Array.isArray(a.mcpServerIds) ? `${a.mcpServerIds.length} serveur(s) MCP` : "tous les serveurs MCP",
+    ].join(" · ");
+  }
+
+  async function assistantForm(a, isNew, close, cfg) {
+    const msg = flashBox();
+    const name = el("input", { type: "text", value: a.name, placeholder: "ex. Juriste" });
+    const emoji = el("input", { type: "text", value: a.emoji, maxlength: 4, style: "width:4em" });
+    const sys = el("textarea", { rows: 5, placeholder: "Vide = prompt système des réglages généraux" });
+    sys.value = a.systemPrompt;
+    const prov = el("select", {}, el("option", { value: "", text: "— fournisseur courant —" }), ...cfg.providers.map((p) => el("option", { value: p.id, text: p.name || p.baseUrl })));
+    prov.value = a.providerId ?? "";
+    const model = el("input", { type: "text", value: a.model, placeholder: "vide = modèle habituel du fournisseur", list: "assistant-models" });
+    const models = el("datalist", { id: "assistant-models" });
+    const fillModels = () => {
+      const p = cfg.providers.find((x) => x.id === prov.value);
+      clear(models).append(...(p?.models ?? []).map((m) => el("option", { value: typeof m === "string" ? m : m.id })));
+    };
+    prov.addEventListener("change", fillModels);
+    fillModels();
+    const collections = await ragdb.listCollections();
+    const colInherit = check("Collections des réglages généraux", !Array.isArray(a.ragCollectionIds));
+    const colBoxes = collections.map((c) => ({ c, ...check(`${c.name} (${c.docCount} doc.)`, Array.isArray(a.ragCollectionIds) && a.ragCollectionIds.includes(c.id)) }));
+    const web = el("select", {}, el("option", { value: "inherit", text: "Comme les réglages généraux" }), el("option", { value: "on", text: "Activée" }), el("option", { value: "off", text: "Désactivée" }));
+    web.value = a.webSearch ?? "inherit";
+    const mcpAll = check("Tous les serveurs MCP activés", !Array.isArray(a.mcpServerIds));
+    const mcpBoxes = cfg.mcpServers.map((m) => ({ m, ...check(m.name || m.url, Array.isArray(a.mcpServerIds) && a.mcpServerIds.includes(m.id)) }));
+    const sync = () => {
+      for (const b of colBoxes) b.input.disabled = colInherit.input.checked;
+      for (const b of mcpBoxes) b.input.disabled = mcpAll.input.checked;
+    };
+    colInherit.input.addEventListener("change", sync);
+    mcpAll.input.addEventListener("change", sync);
+    sync();
+    const save = async () => {
+      if (!name.value.trim()) return msg.set("Donnez un nom à l'assistant.", "error");
+      const item = {
+        ...a,
+        name: name.value.trim().slice(0, 40),
+        emoji: emoji.value.trim() || "🤖",
+        systemPrompt: sys.value,
+        providerId: prov.value || null,
+        model: model.value.trim(),
+        ragCollectionIds: colInherit.input.checked ? null : colBoxes.filter((b) => b.input.checked).map((b) => b.c.id),
+        webSearch: web.value,
+        mcpServerIds: mcpAll.input.checked ? null : mcpBoxes.filter((b) => b.input.checked).map((b) => b.m.id),
+      };
+      const list = (await store.loadConfig()).settings.assistants ?? [];
+      await store.saveSettings({ assistants: isNew ? [...list, item] : list.map((x) => (x.id === a.id ? item : x)) });
+      setNotice(`Assistant « ${item.name} » enregistré.`);
+      rerender();
+    };
+    return el(
+      "div",
+      { class: "card form", "data-form": "assistant" },
+      el(
+        "div",
+        { class: "grid" },
+        field("Nom", name),
+        field("Emoji", emoji),
+        field("Prompt système", sys, "Remplace celui des réglages généraux pour cet assistant.", "span2"),
+        field("Fournisseur", prov),
+        field("Modèle", model),
+        field("Recherche web", web),
+        el("fieldset", { class: "span2" }, el("legend", {}, "Collections documentaires"), colInherit.row, ...(collections.length ? colBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucune collection (onglet RAG).")])),
+        el("fieldset", { class: "span2" }, el("legend", {}, "Serveurs MCP"), mcpAll.row, ...(cfg.mcpServers.length ? mcpBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucun serveur MCP.")]))
+      ),
+      models,
+      msg,
+      el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: save }, "Enregistrer"), el("button", { class: "btn", type: "button", onclick: close }, "Annuler"))
+    );
+  }
+
+  const RENDER = { providers: renderProviders, mcp: renderMcp, rag: renderRag, assistants: renderAssistantsTab, general: renderGeneral };
 
   // Clés enregistrées en clair par une version antérieure : chiffrées dès l'ouverture.
   await store.migrateSecrets().catch(() => {});
