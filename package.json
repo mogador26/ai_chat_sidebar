@@ -15,6 +15,7 @@
     "vendor:pdfjs": "node -e \"for (const f of ['pdf.min.mjs','pdf.worker.min.mjs']) require('fs').copyFileSync('node_modules/pdfjs-dist/build/'+f, 'vendor/pdfjs/'+f); require('fs').copyFileSync('node_modules/pdfjs-dist/LICENSE','vendor/pdfjs/LICENSE')\""
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.63.0",
     "fake-indexeddb": "^6.2.6",
     "jsdom": "^30.1.3",

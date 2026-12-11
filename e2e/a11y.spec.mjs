@@ -1,0 +1,64 @@
+// Feature 021 : audit d'accessibilité automatique (axe-core, WCAG 2.1 A et AA) des vues du chat et des paramètres.
+import AxeBuilder from "@axe-core/playwright";
+import { test, expect, seedProvider, ask } from "./fixtures.mjs";
+
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+async function audit(page, label) {
+  const r = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  const summary = r.violations.map((v) => `${v.id} (${v.impact}) : ${v.help} — ${v.nodes.map((n) => n.target.join(" ")).slice(0, 4).join(" ; ")}`);
+  expect(summary, `violations d'accessibilité : ${label}`).toEqual([]);
+}
+
+test("accessibilité : chat (accueil, conversation, panneaux, commandes /, données sensibles)", async ({ page }) => {
+  await seedProvider(page, { redactExemptLocal: false });
+  await page.reload();
+  await expect(page.locator("#provider")).toHaveValue("p_e2e");
+  await audit(page, "accueil");
+  await ask(page, "Bonjour");
+  await audit(page, "conversation");
+  await page.locator("#btn-history").click();
+  await expect(page.locator("#panel")).toBeVisible();
+  await audit(page, "panneau Historique");
+  await page.keyboard.press("Escape");
+  await page.locator("#btn-tools").click();
+  await expect(page.locator("#panel")).toBeVisible();
+  await audit(page, "panneau Outils");
+  await page.keyboard.press("Escape");
+  await page.locator("#input").fill("/");
+  await expect(page.locator("#slash-menu")).toBeVisible();
+  await audit(page, "liste des commandes /");
+  await page.locator("#input").fill("Écris à jean@exemple.fr");
+  await page.locator("#input").press("Enter");
+  await expect(page.locator("#redact-slot")).toBeVisible();
+  await audit(page, "bandeau données sensibles");
+});
+
+for (const tab of ["providers", "mcp", "rag", "assistants", "energy", "general"]) {
+  test(`accessibilité : paramètres — onglet ${tab}`, async ({ page }) => {
+    await page.goto(`/options/options.html#${tab}`);
+    await expect(page.locator(`#tabs [data-tab=${tab}][aria-selected=true]`)).toBeVisible();
+    await page.waitForTimeout(200);
+    await audit(page, `paramètres #${tab}`);
+  });
+}
+
+test("accessibilité : clavier — panneau ouvert avec focus dedans, Échap le ferme et rend le focus au bouton", async ({ page }) => {
+  await page.goto("/sidebar/sidebar.html");
+  await page.locator("#btn-history").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#panel")).toBeVisible();
+  await expect(page.locator("#panel")).toContainText("Historique");
+  expect(await page.evaluate(() => document.getElementById("panel").contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#panel")).toBeHidden();
+  await expect(page.locator("#btn-history")).toBeFocused();
+});
+
+test("accessibilité : flux non annoncé jeton par jeton, fin de réponse annoncée, citations nommées", async ({ page }) => {
+  await seedProvider(page);
+  await page.reload();
+  await expect(page.locator("#messages")).not.toHaveAttribute("aria-live", /.+/);
+  await ask(page, "Bonjour");
+  await expect(page.locator("#sr-announce")).toHaveText("Réponse terminée.");
+  await expect(page.locator("#messages")).toHaveAttribute("aria-busy", "false");
+});

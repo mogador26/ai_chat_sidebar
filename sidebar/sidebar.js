@@ -647,7 +647,7 @@ export async function init() {
         nums.forEach((x, i) => {
           if (i) frag.append(", ");
           const src = list.find((y) => y.n === x);
-          frag.append(el("button", { class: "cite", type: "button", title: sourceLabel(src), "data-n": String(x), onclick: () => openSource(slot, x) }, String(x)));
+          frag.append(el("button", { class: "cite", type: "button", title: sourceLabel(src), "aria-label": `Source ${x} : ${sourceLabel(src)}`, "data-n": String(x), onclick: () => openSource(slot, x) }, String(x)));
         });
         frag.append("]");
         last = m.index + m[0].length;
@@ -840,6 +840,11 @@ export async function init() {
     clear(ui.send).append(icon(b ? "stop" : "send"), el("span", { class: "sr" }, b ? "Arrêter" : "Envoyer"));
     ui.send.title = b ? "Arrêter (Échap)" : "Envoyer (Entrée)";
     ui.send.classList.toggle("stop", b);
+    ui.messages.setAttribute("aria-busy", String(b));
+    // Annonce sobre pour les lecteurs d'écran (pas de lecture jeton par jeton du flux)
+    const sr = document.getElementById("sr-announce");
+    if (sr && state.announced !== b) sr.textContent = b ? "Réponse en cours…" : state.announced === undefined ? "" : "Réponse terminée.";
+    state.announced = b;
     setStatus(b ? "Génération en cours…" : "");
     if (b) for (const x of ui.messages.querySelectorAll(".regen")) x.remove();
   }
@@ -1234,24 +1239,33 @@ export async function init() {
   function positionPanel() {
     ui.panel.style.setProperty("--top-h", `${ui.top.offsetHeight}px`);
   }
+  // Panneaux : focus placé dans le panneau à l'ouverture, rendu au bouton d'origine à la fermeture (feature 021)
+  let panelOpener = null;
   function closePanel() {
+    const hadFocus = ui.panel.contains(document.activeElement);
     state.panel = null;
     ui.panel.hidden = true;
     clear(ui.panel);
+    if ((hadFocus || document.activeElement === document.body) && panelOpener?.isConnected) panelOpener.focus();
+    panelOpener = null;
   }
   function openPanel(kind) {
     if (state.panel === kind) return closePanel();
+    if (!state.panel) panelOpener = document.activeElement !== document.body ? document.activeElement : null;
     state.panel = kind;
     ui.panel.hidden = false;
+    ui.panel.setAttribute("aria-label", kind === "history" ? "Historique" : "Outils et connaissances");
     positionPanel();
-    renderPanel();
+    renderPanel(true);
   }
-  async function renderPanel() {
+  async function renderPanel(focus = false) {
     const kind = state.panel;
     const frag = document.createDocumentFragment();
     if (kind === "history") await buildHistory(frag);
     else if (kind === "tools") await buildTools(frag);
-    if (state.panel === kind) clear(ui.panel).append(frag);
+    if (state.panel !== kind) return;
+    clear(ui.panel).append(frag);
+    if (focus) ui.panel.querySelector("input, select, textarea, button:not(.panel-head button)")?.focus();
   }
 
   const panelHead = (title, ...extra) =>

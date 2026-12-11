@@ -5,7 +5,7 @@
   --bg2: #f5f6fa;
   --bg3: #eaecf3;
   --fg: #1b1d26;
-  --muted: #6a6f80;
+  --muted: #5b6070; /* contraste ≥ 4,5:1 sur les fonds clairs (WCAG AA) */
   --border: #d8dbe6;
   --accent: #5b46e5;
   --accent-fg: #ffffff;

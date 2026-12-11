@@ -68,3 +68,7 @@ textarea.mono, input.mono { font-family: ui-monospace, Menlo, Consolas, monospac
 .bars { display: flex; align-items: flex-end; gap: 2px; height: 80px; border-bottom: 1px solid var(--border); margin: 8px 0; }
 .bars .bar { flex: 1; background: var(--accent, #2563eb); border-radius: 2px 2px 0 0; min-width: 3px; }
 td.num { text-align: right; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

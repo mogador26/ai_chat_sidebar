@@ -1587,7 +1587,7 @@ export async function init() {
       },
       "Exporter la configuration"
     );
-    const importInput = el("input", { type: "file", accept: ".json,application/json" });
+    const importInput = el("input", { type: "file", accept: ".json,application/json", "aria-label": "Fichier de configuration à importer (JSON)" });
     importInput.addEventListener("change", async () => {
       try {
         const file = importInput.files[0];

@@ -17,6 +17,14 @@ Constitution : [`.specify/memory/constitution.md`](../.specify/memory/constituti
 | [011-contexte-de-page-et-menu](011-contexte-de-page-et-menu/spec.md) | Discuter de la page ou de la sélection, menu du clic droit (Expliquer, Résumer, Traduire, Reformuler), ajout à la base documentaire en un clic | Implémentée |
 | [012-import-pdf-office-et-citations](012-import-pdf-office-et-citations/spec.md) | Import PDF / Word / OpenDocument / PowerPoint, citations [n] cliquables vers l'extrait et le document | Implémentée |
 | [013-fiabilite-tests-firefox-et-mcp](013-fiabilite-tests-firefox-et-mcp/spec.md) | Tests avec l'extension installée dans un vrai Firefox, ressources et prompts MCP | Implémentée (CI à confirmer, Android manuel) |
+| [014-masquage-donnees-sensibles](014-masquage-donnees-sensibles/spec.md) | Masquage local des données sensibles avant envoi (e-mail, téléphone, IBAN, NIR, carte, clés d'API, IP) | Implémentée |
+| [015-historique-recherche-export](015-historique-recherche-export/spec.md) | Recherche plein texte dans l'historique, export Markdown / JSON | Implémentée |
+| [016-prompts-et-assistants](016-prompts-et-assistants/spec.md) | Prompts personnels (commandes /) et assistants choisis en un clic | Implémentée |
+| [017-longues-conversations](017-longues-conversations/spec.md) | Compteur de tokens, résumé automatique près de la limite de contexte | Implémentée |
+| [018-import-tableurs](018-import-tableurs/spec.md) | Import des tableurs .xlsx et .ods | Implémentée |
+| [019-sauvegarde-chiffree](019-sauvegarde-chiffree/spec.md) | Sauvegarde et restauration complètes chiffrées | Implémentée |
+| [020-bilan-energie](020-bilan-energie/spec.md) | Bilan énergie et CO₂ cumulé | Implémentée |
+| [021-accessibilite](021-accessibilite/spec.md) | Accessibilité : audit axe-core bloquant, clavier, lecteurs d'écran | Implémentée (vérification lecteur d'écran manuelle à faire) |
 
 Ces specs sont rédigées après coup : elles décrivent le comportement vérifié par les tests. Les points marqués *non vérifié automatiquement* ou `[À CLARIFIER]` restent ouverts.
 Pour les prochaines évolutions, suivre la méthode décrite dans [`AGENTS.md`](../AGENTS.md) §4 (indépendante de l'outil) : `.specify/scripts/bash/create-new-feature.sh "Titre"`, puis spec → plan → tasks à partir des modèles de `.specify/templates/`. Les outils intégrant Spec Kit peuvent utiliser leurs commandes `speckit.*`, facultatives.

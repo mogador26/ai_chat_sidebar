@@ -204,3 +204,8 @@ mark.unmasked { background: transparent; border-bottom: 1px dashed currentColor;
 #ctx-meter.warn { color: var(--warn, #b45309); font-weight: 600; }
 .summary-note { margin: 6px 0; font-size: 12px; color: var(--muted); border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); padding: 4px 0; }
 .summary-body { white-space: pre-wrap; padding: 4px 0; }
+
+/* Mouvements réduits (feature 021) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

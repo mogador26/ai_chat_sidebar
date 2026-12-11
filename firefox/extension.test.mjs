@@ -218,3 +218,22 @@ test("menu contextuel → barre latérale : action déposée dans storage.sessio
   assert.match(last, /La mitochondrie produit l'énergie\./);
   assert.match(last, /<contexte_page>/);
 });
+
+test("Firefox : sauvegarde chiffrée (PBKDF2, AES-GCM, gzip natifs) et masquage, dans une page de l'extension", async () => {
+  await extGoto("options/options.html#general");
+  const r = await s.run(`
+    const b = await import("/lib/backup.js");
+    const red = await import("/lib/redact.js");
+    const payload = { format: "ai-chat-sidebar-backup", version: 1, createdAt: "x", contents: { conversations: [{ id: "c", messages: [{ role: "user", content: "é ✓" }] }] } };
+    const bytes = await b.encryptBackup(payload, "phrase de passe Firefox");
+    const back = await b.decryptBackup(bytes, "phrase de passe Firefox");
+    let wrong = "";
+    try { await b.decryptBackup(bytes, "autre phrase de passe"); } catch (e) { wrong = e.message; }
+    const m = {};
+    return { same: JSON.stringify(back) === JSON.stringify(payload), wrong, masked: red.redact("IBAN FR76 3000 6000 0112 3456 7890 189", m).text };`);
+  assert.equal(r.same, true);
+  assert.match(r.wrong, /phrase de passe incorrecte/);
+  assert.equal(r.masked, "IBAN [IBAN 1]");
+  // L'onglet Général affiche la section de sauvegarde (rendu réel)
+  await s.waitFor(`return !!document.querySelector("[data-form=backup]");`, { label: "section sauvegarde" });
+});

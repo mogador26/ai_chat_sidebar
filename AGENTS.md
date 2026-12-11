@@ -22,6 +22,8 @@ lib/                             modules partagés (llm, mcp, rag, ragdb, chroma
 sidebar/                         interface de chat (barre latérale, popup, onglet)
 options/                         page de paramètres
 content/extract.js               script injecté à la demande (texte d'une page)
+lib/redact.js · history.js · assistants.js · context.js · energylog.js · backup.js · backupdata.js
+                                 masquage, historique, prompts/assistants, longues conversations, bilan énergie, sauvegarde
 vendor/pdfjs/                    pdf.js, copie conforme épinglée (ne pas modifier : npm run vendor:pdfjs)
 tests/                           tests node:test (+ fixtures/)
 e2e/                             tests de bout en bout Playwright (*.spec.mjs, serveur simulé, shim d'API)
@@ -43,6 +45,7 @@ README.md, INSTALL.md            documentation utilisateur
 | Installer les dépendances (outillage de test uniquement) | `npm ci --ignore-scripts` |
 | Tests (doivent tous passer) | `npm test` |
 | Tests de bout en bout dans de vrais navigateurs (Playwright) | `npm run test:e2e` — navigateurs : `npx playwright install chromium firefox` ; un seul : `E2E_BROWSERS=chromium npm run test:e2e` |
+| Accessibilité (axe-core, WCAG 2.1 AA, bloquant) | inclus dans `npm run test:e2e` (`e2e/a11y.spec.mjs`) ; toute nouvelle vue s'ajoute à ce fichier |
 | Extension installée dans un vrai Firefox | `npm run test:firefox` — variables `FIREFOX_BIN` et `GECKODRIVER` (ou dans le PATH) ; sans Firefox : `sh firefox/install-firefox.sh` (conda-forge) affiche les variables à exporter |
 | Analyse de l'extension (0 erreur ; 2 avertissements connus dans `vendor/pdfjs`) | `npm run lint` |
 | Paquet `dist/ai_chat_sidebar-X.Y.Z.zip` (copie en `.xpi` pour Firefox) | `npm run build` |
@@ -142,6 +145,13 @@ Firefox de bureau, extension chargée par `about:debugging` → « Charger un mo
 - [ ] Clic droit sur `about:addons` ou un PDF ouvert dans Firefox : message « Impossible de lire cette page ».
 - [ ] Ajout d'un fournisseur : l'invite d'accès à l'origine de l'API s'affiche.
 - [ ] Citations : une réponse issue de la base documentaire affiche `[1]` cliquables et la liste « Sources ».
+
+Accessibilité (lecteur d'écran NVDA sous Windows ou Orca sous Linux) :
+- [ ] Tab parcourt l'en-tête, la conversation et la saisie dans l'ordre ; chaque bouton a un nom prononcé.
+- [ ] `/` dans la saisie : la liste des commandes est annoncée, ↑ ↓ annoncent l'option active, Entrée insère.
+- [ ] Une réponse n'est pas lue jeton par jeton ; « Réponse terminée » est annoncé à la fin.
+- [ ] Historique / Outils : le focus entre dans le panneau, Échap le ferme et revient au bouton.
+- [ ] Bandeau « Données sensibles » : annoncé, focus sur « Masquer et envoyer ».
 
 Firefox pour Android (≥ 142, via `web-ext run -t firefox-android` ou une version signée) :
 - [ ] Le bouton de l'extension ouvre le chat dans un onglet ; envoi d'un message ; paramètres accessibles.
