@@ -9,6 +9,7 @@ import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
 import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider } from "../lib/redact.js";
 import { ACTIONS, EXTRACT_SCRIPT, makeContext, contextLabel, composeUserContent, captureName, CAPTURE_CHAR_LIMIT } from "../lib/pagecontext.js";
 import { ZONES, ENERGY_METHODS, SAEF_CLASSES, analogies, formatWh, formatG, formatRange, sumReports } from "../lib/energy.js";
@@ -1169,16 +1170,41 @@ export async function init() {
     el("div", { class: "panel-head" }, el("h2", {}, title), ...extra, el("button", { class: "iconbtn", type: "button", title: "Fermer", onclick: closePanel }, icon("x")));
 
   async function buildHistory(frag) {
-    const all = await store.listConversations();
-    const search = el("input", { type: "search", placeholder: "Rechercher…", "aria-label": "Rechercher une conversation" });
+    const index = await store.listConversations();
+    // Contenu complet chargé une fois à l'ouverture du panneau, pour la recherche plein texte (feature 015)
+    let full = null;
+    const loadAll = async () => (full ??= (await Promise.all(index.map((c) => store.loadConversation(c.id)))).filter(Boolean));
+    const search = el("input", { type: "search", placeholder: "Rechercher dans les conversations…", "aria-label": "Rechercher dans les conversations (titres et messages)" });
+    const count = el("p", { class: "sr", role: "status" });
     const list = el("div", { class: "conv-list" });
     let confirmAll = false;
     const clearBtn = el("button", { class: "btn danger small", type: "button" }, "Tout supprimer");
-    const paint = () => {
-      const q = search.value.trim().toLowerCase();
+    const exportAllBtn = el(
+      "button",
+      {
+        class: "btn small",
+        type: "button",
+        title: "Télécharger toutes les conversations dans un fichier JSON",
+        onclick: async () => {
+          download(document, `ai-chat-conversations-${new Date().toISOString().slice(0, 10)}.json`, exportAll(await loadAll()), "application/json");
+        },
+      },
+      icon("download", 14),
+      " Exporter tout (JSON)"
+    );
+    const exportOne = async (id) => {
+      const c = await store.loadConversation(id);
+      if (c) download(document, fileName(c, "md"), toMarkdown(c), "text/markdown");
+    };
+    let seq = 0;
+    const paint = async () => {
+      const q = search.value.trim();
+      const my = ++seq;
+      const shown = q ? searchConversations(await loadAll(), q) : index.map((c) => ({ ...c, snippet: "" }));
+      if (my !== seq) return; // frappe plus récente
       clear(list);
-      const shown = all.filter((c) => !q || c.title.toLowerCase().includes(q));
-      if (!shown.length) list.append(el("p", { class: "muted" }, all.length ? "Aucun résultat." : "Aucune conversation enregistrée."));
+      count.textContent = q ? `${shown.length} conversation(s) trouvée(s)` : "";
+      if (!shown.length) list.append(el("p", { class: "muted" }, index.length ? "Aucun résultat." : "Aucune conversation enregistrée."));
       for (const c of shown) {
         list.append(
           el(
@@ -1188,17 +1214,21 @@ export async function init() {
               "button",
               { class: "conv-open", type: "button", onclick: () => openConversation(c.id) },
               el("span", { class: "conv-title" }, c.title || "Sans titre"),
+              c.snippet ? el("span", { class: "conv-snippet" }, c.snippet) : null,
               el("span", { class: "conv-date" }, new Date(c.updatedAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }))
             ),
+            el("button", { class: "iconbtn", type: "button", title: "Exporter en Markdown", "aria-label": `Exporter « ${c.title || "Sans titre"} » en Markdown`, onclick: () => exportOne(c.id) }, icon("download", 14)),
             el(
               "button",
               {
                 class: "iconbtn",
                 type: "button",
                 title: "Supprimer",
+                "aria-label": `Supprimer « ${c.title || "Sans titre"} »`,
                 onclick: async () => {
                   await store.deleteConversation(c.id);
-                  all.splice(all.findIndex((x) => x.id === c.id), 1);
+                  index.splice(index.findIndex((x) => x.id === c.id), 1);
+                  if (full) full = full.filter((x) => x.id !== c.id);
                   if (state.conv?.id === c.id && !state.running) await newChat(), openPanel("history");
                   else paint();
                 },
@@ -1208,7 +1238,7 @@ export async function init() {
           )
         );
       }
-      clearBtn.hidden = !all.length;
+      clearBtn.hidden = exportAllBtn.hidden = !index.length;
     };
     clearBtn.addEventListener("click", async () => {
       if (!confirmAll) {
@@ -1217,15 +1247,20 @@ export async function init() {
         return;
       }
       await store.deleteAllConversations();
-      all.length = 0;
+      index.length = 0;
+      full = [];
       confirmAll = false;
       clearBtn.textContent = "Tout supprimer";
       if (!state.running) await newChat(), openPanel("history");
       else paint();
     });
-    search.addEventListener("input", paint);
-    paint();
-    frag.append(panelHead("Historique"), search, list, el("div", { class: "section" }, clearBtn));
+    let timer = 0;
+    search.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(paint, 150);
+    });
+    await paint();
+    frag.append(panelHead("Historique"), search, count, list, el("div", { class: "section row" }, exportAllBtn, clearBtn));
   }
 
   const checkbox = (label, checked, onChange, hint) =>

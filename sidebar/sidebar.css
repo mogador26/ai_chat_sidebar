@@ -182,3 +182,9 @@ footer { border-top: 1px solid var(--border); padding: 6px 8px 8px; background: 
 .redact-box { border: 1px solid var(--warn, #b45309); border-radius: 8px; padding: 8px; background: var(--bg2); font-size: 13px; }
 .redact-box p { margin: 4px 0 6px; }
 mark.unmasked { background: transparent; border-bottom: 1px dashed currentColor; color: inherit; }
+
+/* Historique : extrait de la recherche plein texte (feature 015) */
+.conv-snippet { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Texte réservé aux lecteurs d'écran */
+.sr { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

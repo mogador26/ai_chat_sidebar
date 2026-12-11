@@ -331,14 +331,14 @@ test("sidebar : historique (ouvrir, rechercher, supprimer) et nouvelle conversat
     const search = $("#panel input[type=search]");
     search.value = "première";
     search.dispatchEvent(new dom.window.Event("input"));
-    assert.equal($$(".conv").length, 1);
+    await waitFor(() => $$(".conv").length === 1, { label: "recherche" });
     $(".conv-open").click();
     await waitFor(() => $("#panel").hidden, { label: "panneau fermé" });
     assert.equal($(".msg.user .bubble").textContent, "première question");
 
     app.openPanel("history");
     await waitFor(() => $$(".conv").length === 2);
-    $$(".conv .iconbtn")[1].click(); // supprime "première question" (conversation courante)
+    $$(".conv")[1].querySelector("[title=Supprimer]").click(); // supprime "première question" (conversation courante)
     await waitFor(async () => (await store.listConversations()).length === 1, { label: "suppression" });
     await waitFor(() => $(".welcome"), { label: "retour à l'accueil" });
   } finally {
@@ -994,6 +994,47 @@ test("sidebar : données sensibles — bandeau avant envoi, marqueurs envoyés, 
     assert.equal(llm.requests[1].messages.at(-1).content, "Relance [E-MAIL 1]");
     assert.equal(app.ui.redactSlot.hidden, true);
   } finally {
+    await llm.close();
+  }
+});
+
+// ---- Feature 015 : historique — recherche plein texte et export --------------------------------------
+
+test("sidebar : historique — recherche dans les réponses (sans accents), extrait, export Markdown et JSON", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, n === 1 ? "La crème brûlée se caramélise au chalumeau." : "Les plaquettes s'usent."));
+  const downloads = [];
+  const origCreate = URL.createObjectURL;
+  URL.createObjectURL = (blob) => (downloads.push(blob), `blob:test/${downloads.length}`);
+  try {
+    const app = await boot({ llm });
+    submit(app, "Dessert ?");
+    await waitFor(() => !app.state.running && /crème/.test(lastAssistantText()));
+    await app.newChat();
+    submit(app, "Freins ?");
+    await waitFor(() => !app.state.running && /plaquettes/.test(lastAssistantText()));
+    app.openPanel("history");
+    await waitFor(() => $$(".conv").length === 2);
+    const search = $("#panel input[type=search]");
+    search.value = "CHALUMEAU creme";
+    search.dispatchEvent(new dom.window.Event("input"));
+    await waitFor(() => $$(".conv").length === 1, { label: "recherche plein texte" });
+    assert.equal($(".conv-title").textContent, "Dessert ?");
+    assert.match($(".conv-snippet").textContent, /chalumeau/);
+    assert.match($("#panel [role=status]").textContent, /1 conversation/);
+
+    $(".conv [title='Exporter en Markdown']").click();
+    await waitFor(() => downloads.length === 1, { label: "export md" });
+    const md = await downloads[0].text();
+    assert.match(md, /^# Dessert \?\n/);
+    assert.match(md, /## Assistant \(m1\)\n\nLa crème brûlée/);
+
+    [...$$("#panel button")].find((b) => /Exporter tout/.test(b.textContent)).click();
+    await waitFor(() => downloads.length === 2, { label: "export json" });
+    const j = JSON.parse(await downloads[1].text());
+    assert.equal(j.format, "ai-chat-sidebar-conversations");
+    assert.equal(j.conversations.length, 2);
+  } finally {
+    URL.createObjectURL = origCreate;
     await llm.close();
   }
 });
