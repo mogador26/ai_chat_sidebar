@@ -753,3 +753,63 @@ test("options : onglet Énergie — totaux, tableau par modèle, export CSV, rem
   await waitFor(async () => !Object.keys((await store.loadEnergyLog()).days).length, { label: "remise à zéro" });
   globalThis.URL.createObjectURL = () => "blob:test";
 });
+
+// ---- Feature 019 : sauvegarde chiffrée complète ------------------------------------------------------------
+
+test("options : sauvegarde chiffrée complète puis restauration sur une base vide (clés, prompts, conversations, collections avec embeddings, bilan)", async () => {
+  await boot("#general");
+  await store.saveProviders([store.newProvider({ id: "pX", name: "Albert", baseUrl: "https://albert.example/v1", token: "sk-albert-secret", models: ["m1"] })]);
+  await store.saveSettings({ userPrompts: [{ id: "pr_x", name: "x", title: "X", text: "Bonjour {saisie}" }], assistants: [{ id: "as_x", name: "Juriste", emoji: "⚖️" }], approvedTools: ["web:search"] });
+  await store.saveConversation({ ...store.newConversation({ id: "c_bk", title: "Freins" }), messages: [{ role: "user", content: "Q" }, { role: "assistant", content: "R" }] });
+  const col = await ragdb.createCollection("Manuels", { providerId: "pX", model: "emb" });
+  await ragdb.addDocument(col.id, { name: "guide.txt", text: "Les plaquettes de frein s'usent tous les 20 000 km." }, { embedder: async (t) => t.map(() => Float32Array.from([0.6, 0.8])) });
+  await store.saveEnergyLog({ version: 1, days: { "2026-12-11": { "Albert · m1": { n: 2, wh: 0.4, g: 0.1, tokens: 300 } } } });
+
+  const blobs = [];
+  globalThis.URL.createObjectURL = (b) => (blobs.push(b), "blob:test");
+  await init();
+  await waitFor(() => $("[data-form=backup]"), { label: "section sauvegarde" });
+  const pw = $$("[data-form=backup] input[type=password]");
+  set(pw[0], "phrase de passe de test");
+  set(pw[1], "phrase de passe de test");
+  byText("[data-form=backup] button", "Créer la sauvegarde").click();
+  await waitFor(() => blobs.length === 1, { timeout: 15000, label: "fichier produit" });
+  const bytes = new Uint8Array(await blobs[0].arrayBuffer());
+  assert.ok(!new TextDecoder("latin1").decode(bytes).includes("sk-albert-secret"));
+
+  // Poste « neuf »
+  await reset();
+  await store.deleteAllConversations();
+  await store.saveEnergyLog({ version: 1, days: {} });
+  await init();
+  await waitFor(() => $("[data-form=backup]"), { label: "section sauvegarde (2)" });
+  const file = $("[data-form=backup] input[type=file]");
+  Object.defineProperty(file, "files", { value: [{ name: "x.aichat-backup", arrayBuffer: async () => bytes.buffer }] });
+  set($$("[data-form=backup] input[type=password]")[2], "mauvaise phrase de passe");
+  byText("[data-form=backup] button", "Lire la sauvegarde").click();
+  await waitFor(() => /phrase de passe incorrecte/.test(flashText()), { timeout: 15000, label: "mauvaise phrase" });
+  set($$("[data-form=backup] input[type=password]")[2], "phrase de passe de test");
+  byText("[data-form=backup] button", "Lire la sauvegarde").click();
+  const card = await waitFor(() => $("[data-form=restore]"), { timeout: 15000, label: "résumé" });
+  assert.match(card.textContent, /1 fournisseur\(s\)/);
+  assert.match(card.textContent, /1 conversation\(s\)/);
+  assert.match(card.textContent, /1 collection\(s\), 1 document\(s\)/);
+  permCalls.length = 0;
+  byText("[data-form=restore] button", "Restaurer").click();
+  assert.deepEqual(permCalls.at(-1), ["https://albert.example/*"], "accès aux serveurs demandé dans le clic");
+  await waitFor(async () => (await store.loadConfig()).providers.length === 1, { timeout: 15000, label: "restauration" });
+  const cfg = await store.loadConfig();
+  assert.equal(cfg.providers[0].token, "sk-albert-secret");
+  assert.deepEqual(cfg.settings.approvedTools, [], "autorisations jamais restaurées");
+  assert.equal(cfg.settings.userPrompts.find((p) => p.id === "pr_x").text, "Bonjour {saisie}");
+  assert.equal(cfg.settings.assistants[0].name, "Juriste");
+  assert.equal((await store.loadConversation("c_bk")).messages[1].content, "R");
+  const [c2] = await ragdb.listCollections();
+  assert.equal(c2.name, "Manuels");
+  const dump = await ragdb.exportCollection(c2.id);
+  assert.ok(dump.chunks[0].vec, "embeddings restaurés");
+  const hits = await ragdb.search({ collectionIds: [c2.id], query: "plaquettes" });
+  assert.match(hits.results[0].text, /20 000 km/);
+  assert.equal((await store.loadEnergyLog()).days["2026-12-11"]["Albert · m1"].n, 2);
+  globalThis.URL.createObjectURL = () => "blob:test";
+});

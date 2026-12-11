@@ -3,6 +3,8 @@ import { newPrompt, newAssistant } from "../lib/assistants.js";
 import { summarizeLog, logToCsv } from "../lib/energylog.js";
 import { formatWh, formatG, analogies } from "../lib/energy.js";
 import { download } from "../lib/history.js";
+import { encryptBackup, decryptBackup, describeBackup, MIN_PASSPHRASE } from "../lib/backup.js";
+import { PARTS, collectBackup, restoreBackup } from "../lib/backupdata.js";
 import { el, clear } from "../lib/dom.js";
 import * as store from "../lib/storage.js";
 import { listModelsDetailed, embed, describeError, kindOf, chatModels, embeddingModels } from "../lib/llm.js";
@@ -1220,6 +1222,119 @@ export async function init() {
     await store.saveSettings(settings);
   }
 
+  /** Sauvegarde / restauration chiffrées : choix des contenus, phrase de passe, résumé avant restauration. */
+  function backupSection() {
+    const msg = flashBox();
+    const parts = Object.entries(PARTS).map(([k, label]) => ({ k, ...check(label, true) }));
+    const pw1 = el("input", { type: "password", autocomplete: "new-password", placeholder: `${MIN_PASSPHRASE} caractères au moins` });
+    const pw2 = el("input", { type: "password", autocomplete: "new-password" });
+    const make = el("button", { class: "btn primary", type: "button" }, "Créer la sauvegarde");
+    make.addEventListener("click", async () => {
+      if (pw1.value !== pw2.value) return msg.set("Les deux phrases de passe diffèrent.", "error");
+      if (pw1.value.length < MIN_PASSPHRASE) return msg.set(`Phrase de passe trop courte : ${MIN_PASSPHRASE} caractères au moins.`, "error");
+      const include = Object.fromEntries(parts.map((p) => [p.k, p.input.checked]));
+      if (!Object.values(include).some(Boolean)) return msg.set("Choisissez au moins un contenu.", "error");
+      make.disabled = true;
+      msg.set("Chiffrement…", "ok");
+      try {
+        const bytes = await encryptBackup(await collectBackup(include), pw1.value);
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+        const a = el("a", { href: url, download: `ai-chat-${new Date().toISOString().slice(0, 10)}.aichat-backup` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        pw1.value = pw2.value = "";
+        msg.set("Sauvegarde créée. Conservez la phrase de passe : sans elle, le fichier est illisible.", "ok");
+      } catch (e) {
+        msg.set(`Sauvegarde impossible : ${e.message}`, "error");
+      } finally {
+        make.disabled = false;
+      }
+    });
+
+    const file = el("input", { type: "file", accept: ".aichat-backup", "aria-label": "Fichier de sauvegarde" });
+    const pw = el("input", { type: "password", autocomplete: "off" });
+    const read = el("button", { class: "btn", type: "button" }, "Lire la sauvegarde");
+    const summary = el("div");
+    read.addEventListener("click", async () => {
+      clear(summary);
+      const f = file.files?.[0];
+      if (!f) return msg.set("Choisissez un fichier .aichat-backup.", "error");
+      read.disabled = true;
+      msg.set("Déchiffrement…", "ok");
+      try {
+        const payload = await decryptBackup(new Uint8Array(await f.arrayBuffer()), pw.value);
+        const d = describeBackup(payload);
+        msg.set("", "ok");
+        const origins = [...(payload.contents.config?.providers ?? []).map((p) => p.baseUrl), ...(payload.contents.config?.mcpServers ?? []).map((m) => m.url), ...(payload.contents.config?.remoteRag ?? []).map((r) => r.url)]
+          .filter(Boolean)
+          .map((u) => {
+            try {
+              return originPattern(u);
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean);
+        const go = el("button", { class: "btn primary", type: "button" }, "Restaurer");
+        go.addEventListener("click", () => {
+          // Accès aux serveurs restaurés : demandé dans le clic (geste de l'utilisateur), refusable
+          const perm = origins.length && api?.permissions?.request ? Promise.resolve(api.permissions.request({ origins: [...new Set(origins)] })).catch(() => false) : Promise.resolve(true);
+          go.disabled = true;
+          perm.then(async (ok) => {
+            try {
+              const done = await restoreBackup(payload);
+              setNotice(`Restauré : ${done.join(" ; ")}.${ok === false ? " Accès aux serveurs refusé : ré-autorisez-les depuis chaque fournisseur (« Tester »)." : ""}`, ok === false ? "warn" : "ok");
+              rerender();
+            } catch (e) {
+              go.disabled = false;
+              msg.set(`Restauration impossible : ${e.message}`, "error");
+            }
+          });
+        });
+        summary.append(
+          el(
+            "div",
+            { class: "card", "data-form": "restore" },
+            el("strong", {}, `Sauvegarde du ${d.createdAt ? new Date(d.createdAt).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" }) : "?"}`),
+            el(
+              "ul",
+              {},
+              ...[
+                d.providers || d.mcpServers || d.remoteRag ? `${d.providers} fournisseur(s), ${d.mcpServers} serveur(s) MCP, ${d.remoteRag} service(s) RAG distant(s), réglages` : null,
+                d.prompts ? "prompts personnels et assistants" : null,
+                d.conversations ? `${d.conversations} conversation(s)` : null,
+                d.collections ? `${d.collections} collection(s), ${d.documents} document(s)` : null,
+                d.energyDays ? `bilan énergie (${d.energyDays} jour(s))` : null,
+              ]
+                .filter(Boolean)
+                .map((t) => el("li", {}, t))
+            ),
+            el("p", { class: "hint" }, "Les éléments de même identifiant seront remplacés, les autres ajoutés. Les clés d'API seront re-chiffrées sur ce poste. Les autorisations « toujours autoriser » ne sont jamais restaurées."),
+            el("div", { class: "row" }, go)
+          )
+        );
+      } catch (e) {
+        msg.set(e.message, "error");
+      } finally {
+        read.disabled = false;
+      }
+    });
+    return el(
+      "div",
+      { "data-form": "backup" },
+      el("p", { class: "hint" }, "Un seul fichier, compressé puis chiffré (AES-256-GCM, clé dérivée de votre phrase de passe par PBKDF2, 600 000 itérations) : pour changer de poste ou de profil Firefox. Rien n'est envoyé sur le réseau."),
+      el("fieldset", {}, el("legend", {}, "Contenu"), ...parts.map((p) => p.row)),
+      el("div", { class: "grid" }, field("Phrase de passe", pw1), field("Confirmation", pw2)),
+      el("div", { class: "row" }, make),
+      el("h4", {}, "Restaurer"),
+      el("div", { class: "grid" }, field("Fichier", file), field("Phrase de passe de la sauvegarde", pw)),
+      el("div", { class: "row" }, read),
+      summary,
+      msg
+    );
+  }
+
   async function renderGeneral(view) {
     const cfg = await store.loadConfig();
     const s = cfg.settings;
@@ -1450,6 +1565,9 @@ export async function init() {
     mode.value = s.openMode === "popup" ? "popup" : "sidebar";
     mode.addEventListener("change", () => saved({ openMode: mode.value }));
 
+    // ---- Sauvegarde chiffrée complète (feature 019) ----
+    const bk = backupSection();
+
     const withSecrets = check("Inclure les tokens et en-têtes d'authentification (déconseillé)", false);
     const io = flashBox();
     const exportBtn = el(
@@ -1530,7 +1648,9 @@ export async function init() {
         `Outils autorisés en permanence : ${s.approvedTools.length}. `,
         s.approvedTools.length ? el("button", { class: "btn small", type: "button", onclick: async () => (await store.saveSettings({ approvedTools: [] }), setNotice("Autorisations réinitialisées."), rerender()) }, "Tout réinitialiser") : null
       ),
-      el("h3", {}, "Sauvegarde de la configuration"),
+      el("h3", {}, "Sauvegarde chiffrée complète"),
+      bk,
+      el("h3", {}, "Export de la configuration (JSON, non chiffré)"),
       el("div", { class: "row", style: "margin-top:0" }, exportBtn, withSecrets.row),
       el("div", { class: "row" }, el("span", {}, "Importer :"), importInput),
       io,
