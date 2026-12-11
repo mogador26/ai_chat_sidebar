@@ -954,3 +954,46 @@ test("sidebar : prompts MCP dans le panneau Outils (formulaire d'arguments → z
     await mcp.close();
   }
 });
+
+// ---- Feature 014 : masquage des données sensibles ------------------------------------------------------
+
+test("sidebar : données sensibles — bandeau avant envoi, marqueurs envoyés, valeurs réaffichées, annulation, mode auto", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, n === 1 ? "Je contacte [E-MAIL 1] au sujet de [IBAN 1]." : "OK."));
+  try {
+    const app = await boot({ llm, settings: { redactExemptLocal: false } });
+    // Annuler : rien ne part, la saisie est conservée
+    submit(app, "Écris à jean@exemple.fr");
+    await waitFor(() => !app.ui.redactSlot.hidden, { label: "bandeau" });
+    assert.match(app.ui.redactSlot.textContent, /1 adresse e-mail/);
+    [...app.ui.redactSlot.querySelectorAll("button")].find((b) => b.textContent === "Annuler").click();
+    await waitFor(() => app.ui.redactSlot.hidden, { label: "fermé" });
+    assert.equal(llm.requests.length, 0);
+    assert.equal(app.ui.input.value, "Écris à jean@exemple.fr");
+
+    // Masquer et envoyer
+    submit(app, "Écris à jean@exemple.fr pour le virement FR76 3000 6000 0112 3456 7890 189");
+    await waitFor(() => !app.ui.redactSlot.hidden, { label: "bandeau 2" });
+    assert.match(app.ui.redactSlot.textContent, /1 adresse e-mail, 1 IBAN/);
+    app.ui.redactSlot.querySelector("button.primary").click();
+    await waitFor(() => llm.requests.length === 1 && !app.state.running, { label: "envoi" });
+    const sent = JSON.stringify(llm.requests[0].messages);
+    assert.ok(!sent.includes("jean@exemple.fr") && !sent.includes("FR76"), sent);
+    assert.match(sent, /Écris à \[E-MAIL 1\] pour le virement \[IBAN 1\]/);
+    assert.equal($(".msg.user .bubble").firstChild.textContent, "Écris à jean@exemple.fr pour le virement FR76 3000 6000 0112 3456 7890 189");
+    assert.match($(".msg.user .redacted-ref").textContent, /2 donnée\(s\) masquée\(s\)/);
+    const marks = $$(".msg.assistant mark.unmasked").map((m) => m.textContent);
+    assert.deepEqual(marks, ["jean@exemple.fr", "FR76 3000 6000 0112 3456 7890 189"]);
+    const saved = await store.loadConversation(app.state.conv.id);
+    assert.equal(saved.redactions["[E-MAIL 1]"], "jean@exemple.fr");
+
+    // Mode automatique : même marqueur pour la même valeur, sans question
+    await store.saveSettings({ redactMode: "auto" });
+    app.state.cfg = await store.loadConfig();
+    submit(app, "Relance JEAN@exemple.fr");
+    await waitFor(() => llm.requests.length === 2 && !app.state.running, { label: "envoi auto" });
+    assert.equal(llm.requests[1].messages.at(-1).content, "Relance [E-MAIL 1]");
+    assert.equal(app.ui.redactSlot.hidden, true);
+  } finally {
+    await llm.close();
+  }
+});

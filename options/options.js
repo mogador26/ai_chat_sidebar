@@ -1419,6 +1419,19 @@ export async function init() {
             el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: setPw }, "Protéger par mot de passe"))
           );
 
+    // ---- Données sensibles (feature 014) ----
+    const redactMode = el(
+      "select",
+      {},
+      el("option", { value: "ask", text: "Demander avant l'envoi (recommandé)" }),
+      el("option", { value: "auto", text: "Masquer automatiquement" }),
+      el("option", { value: "off", text: "Ne pas contrôler" })
+    );
+    redactMode.value = s.redactMode ?? "ask";
+    redactMode.addEventListener("change", () => saved({ redactMode: redactMode.value }));
+    const redactLocal = check("Ne pas contrôler les fournisseurs locaux (localhost, réseau privé)", s.redactExemptLocal !== false);
+    redactLocal.input.addEventListener("change", () => saved({ redactExemptLocal: redactLocal.input.checked }));
+
     // ---- Affichage (popup / barre latérale) ----
     const mode = el("select", {}, el("option", { value: "sidebar", text: "Barre latérale (défaut)" }), el("option", { value: "popup", text: "Fenêtre popup" }));
     mode.value = s.openMode === "popup" ? "popup" : "sidebar";
@@ -1461,6 +1474,13 @@ export async function init() {
       msg,
       el("h3", {}, "Comportement du modèle"),
       el("div", { class: "grid" }, field("Prompt système", sys, "Instructions envoyées au début de chaque conversation.", "span2"), numberField("Température", "temperature", { min: 0, max: 2, step: 0.1, nullable: true, hint: "Vide = valeur par défaut du serveur. Certains modèles de raisonnement refusent ce paramètre." }), numberField("Longueur max. de réponse (API Anthropic)", "maxTokens", { min: 256, max: 128000, step: 256, hint: "Paramètre obligatoire pour Anthropic ; ignoré pour les API compatibles OpenAI." })),
+      el("h3", {}, "Données sensibles"),
+      el(
+        "div",
+        { class: "grid" },
+        field("Avant l'envoi d'une question", redactMode, "Détection locale des adresses e-mail, téléphones, IBAN, numéros de sécurité sociale, cartes bancaires, clés d'API et adresses IP. Masquées, elles sont remplacées par des marqueurs ([E-MAIL 1]…) dans ce qui part vers le fournisseur ; vous voyez toujours les vraies valeurs. Les résultats d'outils et extraits documentaires ne sont pas contrôlés."),
+        el("div", { class: "span2" }, redactLocal.row)
+      ),
       el("h3", {}, "Limite de requêtes (HTTP 429)"),
       el("div", { class: "grid" }, numberField("Attente avant de proposer la relance (secondes)", "rateLimitWaitSec", { min: 1, max: 3600, hint: "Défaut : 180 s (3 minutes). Si le serveur envoie un en-tête Retry-After plus long, il est respecté." }), el("div", { class: "span2" }, autoRetry.row)),
       el("h3", {}, "Énergie et CO₂"),

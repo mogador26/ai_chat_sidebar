@@ -9,6 +9,7 @@ import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider } from "../lib/redact.js";
 import { ACTIONS, EXTRACT_SCRIPT, makeContext, contextLabel, composeUserContent, captureName, CAPTURE_CHAR_LIMIT } from "../lib/pagecontext.js";
 import { ZONES, ENERGY_METHODS, SAEF_CLASSES, analogies, formatWh, formatG, formatRange, sumReports } from "../lib/energy.js";
 
@@ -55,6 +56,7 @@ export async function init() {
     appTitle: $("app-title"),
     lockSlot: $("lock-slot"),
     contextSlot: $("context-slot"),
+    redactSlot: $("redact-slot"),
     btnPage: $("btn-page"),
   };
   const services = createServices();
@@ -347,6 +349,7 @@ export async function init() {
           : el("span", { class: "ctx-ref" }, label)
       );
     }
+    if (msg.redacted) bubble.append(el("span", { class: "ctx-ref redacted-ref", title: "Ces valeurs ont été remplacées par des marqueurs dans ce qui a été envoyé au fournisseur." }, `🛡️ ${msg.redacted} donnée(s) masquée(s) à l'envoi`));
     const node = el("div", { class: "msg user" }, bubble);
     ui.messages.append(node);
     scrollDown();
@@ -447,6 +450,7 @@ export async function init() {
       }
       body.replaceChildren(renderMarkdown(split.text, document));
       if (sources && !live) linkCitations(body, sources, sourcesSlot);
+      if (!live) unmaskIn(body);
       body.classList.toggle("typing", live && !!split.text);
       root.classList.toggle("empty", !split.text && !r && !calls.children.length);
       scrollDown();
@@ -885,8 +889,20 @@ export async function init() {
     state.conv.model = model;
     const ctx = state.pageCtx;
     const msg = { role: "user", content: composeUserContent(text, ctx), ts: Date.now() };
+    // Feature 014 : données sensibles détectées → l'utilisateur choisit (ou masquage automatique selon le réglage)
+    if (state.askingRedaction) return false;
+    state.askingRedaction = true;
+    const decision = await redactionDecision(msg.content, provider).finally(() => (state.askingRedaction = false));
+    if (decision === "cancel") return false;
+    if (decision === "mask") {
+      state.conv.redactions ??= {};
+      const r = redact(msg.content, state.conv.redactions);
+      msg.content = r.text;
+      msg.redacted = r.count;
+      msg.display ??= text;
+    }
     if (ctx) {
-      msg.display = text;
+      msg.display ??= text;
       msg.context = { kind: ctx.kind, title: ctx.title, url: ctx.url, chars: ctx.chars, sent: ctx.text.length, truncated: ctx.truncated };
       setPageContext(null); // le contexte accompagne une seule question
     }
@@ -900,6 +916,62 @@ export async function init() {
     await save();
     await runTurn(provider, model);
     return true;
+  }
+
+  // ---- Masquage des données sensibles (feature 014) ----------------------------------------------------
+
+  /** "send" (rien à masquer ou envoi tel quel), "mask" ou "cancel". */
+  function redactionDecision(content, provider) {
+    const s = state.cfg.settings;
+    const mode = s.redactMode ?? "ask";
+    if (mode === "off" || (s.redactExemptLocal !== false && isLocalProvider(provider))) return Promise.resolve("send");
+    const found = findSensitive(content);
+    if (!found.length) return Promise.resolve("send");
+    if (mode === "auto") {
+      notice(`Masqué avant l'envoi : ${summarizeFindings(found)}.`);
+      return Promise.resolve("mask");
+    }
+    return new Promise((resolve) => {
+      const done = (d) => {
+        clear(ui.redactSlot);
+        ui.redactSlot.hidden = true;
+        resolve(d);
+        ui.input.focus();
+      };
+      const maskBtn = el("button", { class: "btn small primary", type: "button", onclick: () => done("mask") }, "Masquer et envoyer");
+      clear(ui.redactSlot).append(
+        el(
+          "div",
+          { class: "redact-box", role: "alertdialog", "aria-labelledby": "redact-title", "aria-describedby": "redact-desc" },
+          el("strong", { id: "redact-title" }, "Données sensibles détectées"),
+          el("p", { id: "redact-desc" }, `${summarizeFindings(found)}. Masquées, elles seront remplacées par des marqueurs (ex. [E-MAIL 1]) dans ce qui part vers « ${provider.name || "le fournisseur"} » ; vous verrez toujours les vraies valeurs ici.`),
+          el(
+            "div",
+            { class: "row" },
+            maskBtn,
+            el("button", { class: "btn small", type: "button", onclick: () => done("send") }, "Envoyer tel quel"),
+            el("button", { class: "btn small", type: "button", onclick: () => done("cancel") }, "Annuler")
+          )
+        )
+      );
+      ui.redactSlot.hidden = false;
+      maskBtn.focus();
+    });
+  }
+
+  /** Réaffiche les valeurs d'origine à la place des marqueurs connus de la conversation (réponses du modèle). */
+  function unmaskIn(root) {
+    const map = state.conv?.redactions;
+    if (!map || !Object.keys(map).length) return;
+    const NF = document.defaultView?.NodeFilter ?? { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
+    const walker = document.createTreeWalker(root, NF.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) if (/\[[A-ZÉ-]+ \d+\]/.test(walker.currentNode.nodeValue)) nodes.push(walker.currentNode);
+    for (const n of nodes) {
+      const parts = restoreMarkers(n.nodeValue, map);
+      if (parts.length === 1 && typeof parts[0] === "string") continue;
+      n.replaceWith(...parts.map((p) => (typeof p === "string" ? p : el("mark", { class: "unmasked", title: `Masqué à l'envoi (${p.marker})` }, p.value))));
+    }
   }
 
   // ---- Contexte de page et menu contextuel (feature 011) ------------------------------------------------
