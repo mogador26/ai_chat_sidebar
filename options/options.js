@@ -830,7 +830,7 @@ export async function init() {
     );
   }
 
-  const BINARY_EXT = /\.(doc|xlsx?|ppt|ods|rtf|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
+  const BINARY_EXT = /\.(doc|xls|ppt|rtf|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
 
   // pdf.js (vendor/pdfjs, copie conforme) n'est chargé qu'au premier PDF importé.
   let pdfjsPromise = null;
@@ -890,7 +890,7 @@ export async function init() {
 
   async function readFileAsText(file) {
     if (LEGACY_EXT.test(file.name))
-      throw new Error("format non pris en charge : enregistrez-le en .docx, .odt, .pptx ou PDF (les anciens formats .doc/.ppt et les tableurs ne sont pas lus).");
+      throw new Error("format non pris en charge : enregistrez-le en .docx, .odt, .pptx, .xlsx, .ods ou PDF (les anciens formats .doc / .ppt / .xls ne sont pas lus).");
     if (BINARY_EXT.test(file.name)) throw new Error("format non supporté (convertissez-le en texte, Markdown ou HTML).");
     if (file.size > MAX_FILE) throw new Error("fichier trop volumineux (max. 20 Mo).");
     let text = await file.text();
@@ -997,7 +997,7 @@ export async function init() {
         rerender();
       }
     };
-    const picker = el("input", { type: "file", multiple: true, accept: ".pdf,.docx,.odt,.pptx,.odp,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
+    const picker = el("input", { type: "file", multiple: true, accept: ".pdf,.docx,.odt,.pptx,.odp,.xlsx,.ods,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
     picker.addEventListener("change", () => picker.files?.length && run([...picker.files]));
     const pasteName = el("input", { type: "text", placeholder: "Nom du document (ex. notes.md)" });
     const pasteText = el("textarea", { rows: 5, placeholder: "Collez du texte ici…" });
@@ -1024,7 +1024,7 @@ export async function init() {
         "div",
         { class: "import" },
         el("strong", {}, "Importer des fichiers"),
-        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp), PowerPoint (.pptx), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls, tableurs."),
+        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp, .ods), PowerPoint (.pptx), Excel (.xlsx : une section par feuille), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls."),
         picker,
         el("div", { class: "field", style: "margin-top:12px" }, el("span", { class: "label" }, "Ou coller du texte"), pasteName, pasteText),
         el("div", { class: "row" }, addPaste),

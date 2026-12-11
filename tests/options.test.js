@@ -340,13 +340,13 @@ test("options : RAG — collection, import de fichiers (texte, HTML, binaire ref
   await app.importDocuments(col.id, [
     { name: "guide.md", size: 10, text: async () => "# Guide\n\nLe turbocompresseur augmente la pression d'admission.\n\n".repeat(3) },
     { name: "page.html", size: 10, text: async () => "<html><head><style>p{}</style><script>alert(1)</script></head><body><h1>Titre</h1><p>Contenu <b>HTML</b> utile</p><p>Deuxième paragraphe</p></body></html>" },
-    { name: "rapport.xlsx", size: 10, text: async () => "PK" },
+    { name: "rapport.xls", size: 10, text: async () => "PK" },
     { name: "bin.dat", size: 10, text: async () => "abc\u0000def" },
     { name: "gros.txt", size: 30 * 1024 * 1024, text: async () => "x" },
   ], ui);
   const results = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li.className]));
-  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.xlsx": "error", "bin.dat": "error", "gros.txt": "error" });
-  assert.match(logs.find((li) => li.textContent.startsWith("rapport.xlsx")).textContent, /non pris en charge/);
+  assert.deepEqual(results, { "guide.md": "ok", "page.html": "ok", "rapport.xls": "error", "bin.dat": "error", "gros.txt": "error" });
+  assert.match(logs.find((li) => li.textContent.startsWith("rapport.xls")).textContent, /non pris en charge/);
   assert.match(logs.find((li) => li.textContent.startsWith("bin.dat")).textContent, /binaire/);
   assert.match(logs.find((li) => li.textContent.startsWith("gros.txt")).textContent, /trop volumineux/);
 
@@ -663,19 +663,20 @@ test("options : RAG — import PDF (numéros de page), Word, OpenDocument ; form
     progress: () => {},
   };
   const fx = (n) => fs.readFileSync(new URL(`./fixtures/${n}`, import.meta.url));
-  const files = ["doc.pdf", "doc.docx", "doc.odt", "scan.pdf", "ancien.doc"].map((name) => {
+  const files = ["doc.pdf", "doc.docx", "doc.odt", "doc.xlsx", "scan.pdf", "ancien.doc"].map((name) => {
     const b = fx(name);
     return { name, size: b.length, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) };
   });
   await app.importDocuments(col.id, files, ui);
   const byName = Object.fromEntries(logs.map((li) => [li.textContent.split(" :")[0], li]));
-  for (const n of ["doc.pdf", "doc.docx", "doc.odt"]) assert.equal(byName[n].className, "ok", byName[n].textContent);
+  for (const n of ["doc.pdf", "doc.docx", "doc.odt", "doc.xlsx"]) assert.equal(byName[n].className, "ok", byName[n].textContent);
+  assert.match(byName["doc.xlsx"].textContent, /2 feuille\(s\), 6 ligne\(s\)/);
   assert.equal(byName["scan.pdf"].className, "error");
   assert.match(byName["scan.pdf"].textContent, /scanné/);
   assert.equal(byName["ancien.doc"].className, "error");
   assert.match(byName["ancien.doc"].textContent, /anciens formats/);
   const names = (await ragdb.listDocuments(col.id)).map((d) => d.name).sort();
-  assert.deepEqual(names, ["doc.docx", "doc.odt", "doc.pdf"]);
+  assert.deepEqual(names, ["doc.docx", "doc.odt", "doc.pdf", "doc.xlsx"]);
   const hits = await ragdb.search({ collectionIds: [col.id], query: "plaquettes de frein", topK: 5 });
   const pdfHit = hits.results.find((r) => r.docName === "doc.pdf");
   assert.ok(pdfHit, JSON.stringify(hits.results));
