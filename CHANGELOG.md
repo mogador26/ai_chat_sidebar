@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.6.0...v1.7.0) (2026-12-12)
+
+
+### Features
+
+* Merge pull request [#18](https://github.com/mogador26/ai_chat_sidebar/issues/18) from mogador26/feat/v1.7 ([04eb6a1](https://github.com/mogador26/ai_chat_sidebar/commit/04eb6a1466b035b1d41a1625070afa098ac8e6cd))
+* termes personnels, assistant confidentiel, fichiers joints, versions, dossiers et EPUB, source précise, OAuth MCP, budget énergie ([1d4c0ee](https://github.com/mogador26/ai_chat_sidebar/commit/1d4c0eec4386fdeb5def02de0f5f12421d81fabb))
+* termes personnels, assistant confidentiel, fichiers joints, versions, dossiers et EPUB, source précise, OAuth MCP, budget énergie ([17ab0d4](https://github.com/mogador26/ai_chat_sidebar/commit/17ab0d4a95ee58e9f13d78c3da797dc8100cea6d))
+* termes personnels, assistant confidentiel, fichiers joints, versions, dossiers et EPUB, source précise, OAuth MCP, budget énergie" ([a2b9b7f](https://github.com/mogador26/ai_chat_sidebar/commit/a2b9b7f63155075b226f068738cd31f7e1f50b75))
+
 ## [1.6.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.5.1...v1.6.0) (2026-12-11)
 
 
