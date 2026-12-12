@@ -80,3 +80,30 @@ test("accessibilité (v1.7) : fichiers joints, modification d'une question avec 
   await expect(page.locator("#send")).not.toHaveClass(/stop/);
   await audit(page, "sélecteur de versions");
 });
+
+test("accessibilité (v1.8) : menu « Exporter » d'une réponse et de l'historique, pages capturées", async ({ page }) => {
+  await seedProvider(page);
+  await page.reload();
+  await expect(page.locator("#provider")).toHaveValue("p_e2e");
+  await ask(page, "Bonjour");
+  await page.locator(".msg.assistant .export-menu summary").last().click();
+  await expect(page.locator(".msg.assistant .export-menu [role=menuitem]").first()).toBeVisible();
+  await audit(page, "menu Exporter d'une réponse");
+  const download = page.waitForEvent("download");
+  await page.locator(".msg.assistant .export-menu [role=menuitem]", { hasText: "Word (.docx)" }).last().click();
+  expect((await download).suggestedFilename()).toMatch(/\.docx$/);
+  await page.locator("#btn-history").click();
+  await page.locator(".conv .export-menu summary").first().click();
+  await audit(page, "menu Exporter de l'historique");
+  // Panneau Documents avec une page capturée (date, adresse, « Mettre à jour », « Vérifier »)
+  await page.goto("/options/options.html#rag");
+  await page.evaluate(async () => {
+    const ragdb = await import("/lib/ragdb.js");
+    const col = await ragdb.createCollection("Navigation");
+    await ragdb.addDocument(col.id, { name: "Guide", text: "Texte de la page capturée. ".repeat(20), url: "https://pages.example/guide", source: "page" });
+  });
+  await page.reload();
+  await page.locator(".card", { hasText: "Navigation" }).getByRole("button", { name: "Gérer les documents" }).click();
+  await expect(page.getByRole("button", { name: "Vérifier les pages capturées" })).toBeVisible();
+  await audit(page, "documents : pages capturées");
+});

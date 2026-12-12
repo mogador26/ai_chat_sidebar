@@ -3,7 +3,7 @@
 ## Principes fondamentaux
 
 ### I. Données locales, aucun serveur propre (NON NÉGOCIABLE)
-L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README. Un assistant « confidentiel » garantit qu'aucune requête (question, résumé, embeddings, outils) ne part vers une adresse non locale (feature 023).
+L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README. Un assistant « confidentiel » garantit qu'aucune requête (question, résumé, embeddings, outils) ne part vers une adresse non locale (feature 023). Minimisation : l'utilisateur peut fixer une durée de conservation des conversations (feature 030) ; les exports de documents (.odt, .docx) sont produits localement (feature 032).
 
 ### II. Sécurité par défaut
 - Aucune insertion de HTML dynamique (`innerHTML`, `eval`, `Function`) : le DOM se construit par `createElement`/`textContent`. Les liens sont limités à `http(s)` et `mailto`, les images distantes ne sont jamais chargées.
@@ -11,6 +11,7 @@ L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extrai
 - Les secrets (tokens, clés API) ne sont jamais journalisés ni inclus dans les exports par défaut ; l'import conserve les secrets locaux ; les autorisations « toujours » ne s'importent pas.
 - Les accès aux adresses locales/privées par les outils pilotés par le modèle sont refusés.
 - Les données personnelles détectables (e-mail, téléphone, IBAN, NIR, carte, clés d'API, IP) sont signalées **avant** tout envoi à un fournisseur, et l'utilisateur peut les masquer (feature 014). Les sauvegardes contenant des secrets sont chiffrées par une phrase de passe (feature 019). Une liste de termes personnels complète la détection ; le masquage peut s'étendre aux résultats d'outils et extraits documentaires (feature 022).
+- Les données au repos sont chiffrées avec la clé des clés d'API (feature 031) : contenu et titres des conversations, termes à masquer, noms, adresses et textes de la base documentaire. Restent en clair, par nécessité : dates, tailles, embeddings, noms de collections. Toute nouvelle donnée personnelle stockée est chiffrée de la même façon ou l'exception est justifiée dans `plan.md`.
 - Les connexions OAuth (serveurs MCP, feature 028) utilisent PKCE (S256), la vérification du `state` et HTTPS (sauf adresse locale) ; les jetons sont chiffrés comme les clés d'API et ne figurent jamais dans un export en clair.
 
 ### III. Permissions minimales
@@ -28,7 +29,7 @@ Textes d'interface en français. Interface conforme WCAG 2.1 niveau AA : utilisa
 ## Contraintes techniques
 - Firefox ≥ 140 (bureau), vérifié avec l'extension installée dans un vrai Firefox (feature 013) ; Android : mode dégradé (chat ouvert dans un onglet, pas de menu contextuel), vérification manuelle uniquement.
 - CSP `script-src 'self'` ; pas de script distant.
-- Stockage : `storage.local` (configuration, conversations), IndexedDB (RAG). Clés API chiffrées (AES-256-GCM) : clé locale non extractible par défaut, mot de passe principal optionnel (feature 007).
+- Stockage : `storage.local` (configuration, conversations), IndexedDB (RAG). Clés API, conversations et base documentaire chiffrées (AES-256-GCM) : clé locale non extractible par défaut, mot de passe principal optionnel (features 007, 031).
 
 ## Processus de développement
 Spec-Driven Development selon [GitHub Spec Kit](https://github.com/github/spec-kit), indépendant de l'outil ou de l'agent utilisé : phases Constitution → Specify → Clarify → Plan → (Checklist) → Tasks → Analyze → Implement → Converge, décrites dans [`AGENTS.md`](../../AGENTS.md) §4. Modèles : `.specify/templates/` ; création d'une feature : `.specify/scripts/bash/create-new-feature.sh`. `spec.md` décrit le quoi/pourquoi sans technologie, `plan.md` le comment (avec vérification de cette constitution), `tasks.md` des étapes testables (test avant implémentation). Les features 001 à 009 sont des rétro-spécifications de l'existant ; toute évolution passe d'abord par la spec. Commits au format Conventional Commits (versions calculées par release-please).
@@ -36,4 +37,4 @@ Spec-Driven Development selon [GitHub Spec Kit](https://github.com/github/spec-k
 ## Gouvernance
 Cette constitution prévaut sur les autres pratiques. Un écart doit être consigné dans la section « Suivi de complexité » du `plan.md` concerné. Amendement : modifier ce fichier, incrémenter la version, noter la date.
 
-**Version** : 1.4.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-12 (I : assistant confidentiel ; II : termes personnels, résultats d'outils, OAuth ; III : liste des permissions, `identity`)
+**Version** : 1.5.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-12 (I : durée de conservation, exports locaux ; II : chiffrement au repos ; contraintes : stockage chiffré)

@@ -875,3 +875,72 @@ test("options : serveur MCP protégé — « Se connecter » (accès demandé da
     await w.close();
   }
 });
+
+// ---- Feature 030 : durée de conservation ------------------------------------------------------------------
+
+test("options : durée de conservation — aperçu du nombre de conversations, application immédiate", async () => {
+  await boot("#general");
+  const now = Date.now();
+  await store.importConversation({ id: "c_old", title: "Vieille", createdAt: now - 50 * 86400000, updatedAt: now - 50 * 86400000, messages: [] });
+  await store.importConversation({ id: "c_new", title: "Récente", createdAt: now, updatedAt: now, messages: [] });
+  await init();
+  const sel = await waitFor(() => $("select[aria-label='Durée de conservation des conversations']"), { label: "réglage" });
+  set(sel, "30");
+  await waitFor(() => /1 conversation\(s\) de plus de 30 jours seront supprimées/.test(document.body.textContent), { label: "aperçu" });
+  assert.equal((await store.loadConfig()).settings.retentionDays, 30);
+  byText("button", "Appliquer maintenant").click();
+  await waitFor(async () => (await store.loadConversation("c_old")) === null, { label: "suppression" });
+  assert.ok(await store.loadConversation("c_new"));
+});
+
+// ---- Feature 033 : pages capturées à jour ----------------------------------------------------------------
+
+test("options : pages capturées — date, vérification (inchangée / modifiée / inaccessible), mise à jour en 2 clics", async () => {
+  const app = await boot();
+  await app.show("rag");
+  set($("input[placeholder^='Nom de la nouvelle collection']"), "Navigation");
+  byText("button", "Créer").click();
+  await waitFor(async () => (await ragdb.listCollections()).length === 1, { label: "collection" });
+  const col = (await ragdb.listCollections())[0];
+  const body = (s) => Array.from({ length: 40 }, (_, i) => `${s} phrase ${i} sur la garantie.`).join(" ");
+  await ragdb.addDocument(col.id, { name: "Garantie", text: body("Ancienne"), url: "https://pages.example/garantie", source: "page" });
+  await ragdb.addDocument(col.id, { name: "Stable", text: body("Stable"), url: "https://pages.example/stable", source: "page" });
+  await ragdb.addDocument(col.id, { name: "Disparue", text: body("Disparue"), url: "https://pages.example/disparue", source: "page" });
+  await ragdb.addDocument(col.id, { name: "Extrait · x", text: "Sélection.", url: "https://pages.example/garantie", source: "selection" });
+  await ragdb.addDocument(col.id, { name: "notes.txt", text: "Fichier importé." });
+  const pages = { "/garantie": body("Nouvelle version 2027 :"), "/stable": body("Stable") };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const p = pages[new URL(url).pathname];
+    return p ? new Response(`<html><title>t</title><body><main><p>${p}</p></main></body></html>`, { headers: { "content-type": "text/html" } }) : new Response("absente", { status: 404 });
+  };
+  try {
+    await app.show("rag");
+    await waitFor(() => $$(".docs tbody tr").length === 5, { label: "documents" });
+    const row = (name) => $$(".docs tbody tr").find((r) => r.firstChild.firstChild.textContent === name);
+    assert.match(row("Garantie").textContent, /https:\/\/pages\.example\/garantie.*capturée le \d/s);
+    assert.ok(byText("button", "Mettre à jour", row("Garantie")));
+    assert.ok(!byText("button", "Mettre à jour", row("Extrait · x")), "extraits sélectionnés exclus");
+    assert.ok(!byText("button", "Mettre à jour", row("notes.txt")));
+
+    permCalls.length = 0;
+    byText("button", "Vérifier les pages capturées").click();
+    assert.deepEqual(permCalls[0], ["https://pages.example/*"], "accès demandé dans le clic");
+    await waitFor(() => /3 page\(s\) vérifiée\(s\) : 1 inchangée\(s\), 1 modifiée\(s\), 1 inaccessible\(s\)/.test($("[data-form=documents] [role=status]").textContent), { label: "bilan" });
+    assert.match(row("Stable").textContent, /inchangée/);
+    assert.match(row("Garantie").textContent, /modifiée — environ \d+ % du texte a changé/);
+    assert.match(row("Disparue").textContent, /inaccessible — HTTP 404/);
+    byText("button", "Mettre à jour les pages modifiées").click();
+    await waitFor(async () => (await ragdb.listDocuments(col.id)).find((d) => d.name === "Garantie" && d.source === "page")?.chunkCount && (await ragdb.search({ collectionIds: [col.id], query: "Nouvelle version 2027" })).results[0]?.docName === "Garantie", { label: "page remplacée" });
+    const docs = await ragdb.listDocuments(col.id);
+    assert.equal(docs.length, 5, "remplacée, pas dupliquée ; l'extrait de même adresse est conservé");
+
+    // Refus de l'accès : rien n'est lu
+    permGrant = false;
+    await waitFor(() => row("Stable"), { label: "réaffichage" });
+    byText("button", "Mettre à jour", row("Stable")).click();
+    await waitFor(() => /Accès à pages\.example refusé/.test($("[data-form=documents] [role=status]").textContent), { label: "refus" });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

@@ -143,7 +143,8 @@ La clé est enregistrée **chiffrée**. Dans la liste des fournisseurs, elle app
 Paramètres → **Général** → **Protection des clés API** → saisissez deux fois un mot de passe (8 caractères minimum) → **Protéger par mot de passe**.
 - Il est demandé **une fois par session du navigateur** (bandeau 🔒 dans la barre latérale et les paramètres).
 - **Changer**, **Verrouiller maintenant** ou **Supprimer le mot de passe** : même section.
-- **Mot de passe oublié** : « Mot de passe oublié : effacer les clés » dans le bandeau 🔒 ; la configuration est conservée, seules les clés sont à ressaisir.
+- Il protège aussi **vos conversations, vos termes à masquer et votre base documentaire** (chiffrés sur le disque) : tant qu'il n'est pas saisi, l'historique affiche « 🔒 verrouillé ».
+- **Mot de passe oublié** : « Mot de passe oublié : effacer les clés » dans le bandeau 🔒 ; la configuration est conservée, mais les clés sont à ressaisir et **les conversations et documents chiffrés avec ce mot de passe sont perdus** (pensez à la sauvegarde chiffrée).
 
 > **Ollama** : si le test renvoie `403`, relancez Ollama avec la variable d'environnement
 > `OLLAMA_ORIGINS="moz-extension://*"` (puis redémarrez le service).
@@ -175,6 +176,7 @@ Paramètres → **RAG** :
 2. Créez une **collection**, puis importez des fichiers : **PDF** (page par page), **Word (.docx)**, **OpenDocument (.odt, .odp)**, **PowerPoint (.pptx)**, texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Tableurs **Excel (.xlsx)** et **OpenDocument (.ods)** : une section par feuille. Livres **EPUB** sans DRM. « Importer un dossier » importe un dossier entier (sous-dossiers compris). Non lus : PDF scannés, PDF protégés par mot de passe, anciens `.doc` / `.ppt` / `.xls` (enregistrez-les en `.docx`, `.odt`, `.xlsx` ou PDF texte).
 3. Dans la barre latérale, bouton **Outils** → cochez la collection.
 4. Les réponses qui s'appuient sur la base affichent des renvois **[1]**, **[2]** : cliquez dessus pour voir l'extrait, le document, la page et le lien vers la source (liste **Sources** sous la réponse).
+5. **Pages capturées** (clic droit → « Ajouter cette page… ») : dans « Gérer les documents », leur date de capture est affichée ; « Mettre à jour » relit une page, « Vérifier les pages capturées » indique celles qui ont changé, puis « Mettre à jour les pages modifiées » (Firefox demande l'accès aux sites concernés).
 
 ### Discuter d'une page, menu du clic droit
 
@@ -197,7 +199,9 @@ Paramètres → **RAG** :
 
 ### Historique, export et sauvegarde
 
-- Bouton **Historique** : la recherche porte sur le contenu des conversations ; l'icône de téléchargement exporte une conversation en Markdown, « Exporter tout » produit un fichier JSON.
+- Bouton **Historique** : la recherche porte sur le contenu des conversations ; l'icône de téléchargement exporte une conversation en Markdown, le menu **Exporter** en **OpenDocument (.odt)** ou **Word (.docx)** ; « Exporter tout » produit un fichier JSON.
+- Sous chaque réponse, **Exporter** → .odt ou .docx : la réponse seule, avec ses sources.
+- **Durée de conservation** : Paramètres → **Général** → « Conservation des conversations » (illimitée par défaut ; 7, 30, 90, 180 jours ou 1 an). Les conversations plus anciennes sont supprimées à l'ouverture de la barre latérale ; « Appliquer maintenant » le fait tout de suite.
 - **Paramètres → Général → Sauvegarde chiffrée complète** : cochez les contenus, choisissez une phrase de passe (12 caractères au moins) et créez le fichier `.aichat-backup`. Sur l'autre poste : choisissez le fichier, saisissez la phrase de passe, « Lire la sauvegarde », vérifiez le résumé puis « Restaurer » (Firefox demande l'accès aux serveurs restaurés). **Sans la phrase de passe, la sauvegarde est irrécupérable.**
 
 ### Données sensibles
@@ -245,6 +249,7 @@ Paramètres → **Général** : durée d'attente avant de proposer la relance (1
 ## 7. Mettre à jour
 
 - **Version signée** : installez le nouveau `.xpi` par-dessus l'ancien (même procédure qu'à l'option A). Vos réglages, tokens, conversations et collections sont conservés.
+- **Passage à la version 1.8** : à la première ouverture, les conversations et la base documentaire existantes sont chiffrées automatiquement (si un mot de passe principal est défini, après sa saisie). Cela peut prendre quelques secondes pour une grosse base.
 - **Version temporaire** : `about:debugging` → **Recharger**, ou rechargez le nouveau fichier.
 
 *Avant une mise à jour importante*, sauvegardez votre configuration : Paramètres → **Général** → **Exporter la configuration** (les tokens ne sont pas inclus par défaut).
@@ -295,6 +300,7 @@ Pour les erreurs techniques : `about:debugging` → AI Chat Sidebar → **Examin
 
 - L'extension **n'a pas de serveur** : vos messages ne partent que vers les URLs que vous configurez (fournisseurs, MCP, RAG distant, moteur de recherche).
 - Les **clés API sont chiffrées** dans votre profil Firefox. Pour qu'elles restent illisibles même en cas de copie du profil, définissez un **mot de passe principal** (Paramètres → Général → Protection des clés API) ; il sera demandé une fois par session du navigateur. **S'il est perdu, les clés doivent être ressaisies.** Utilisez des clés révocables, à droits limités.
+- **Conversations et base documentaire** : chiffrées avec la même clé (contenu, titres, noms et adresses des documents). Les dates, tailles, embeddings et noms de collections restent en clair.
 - Chaque exécution d'outil est soumise à confirmation ; un document ou une page lue peut contenir des instructions malveillantes, vérifiez ce que vous autorisez.
 - N'importez que des **fichiers de configuration de confiance**.
 - L'indicateur énergie / CO₂ est une **estimation** (ordre de grandeur à un facteur 2 ou 3 près).
