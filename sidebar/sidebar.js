@@ -9,12 +9,17 @@ import { runAgent } from "../lib/agent.js";
 import { splitThink, originPattern } from "../lib/util.js";
 import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
+import { lighterModel } from "../lib/energylog.js";
 import { estimateTokens, conversationTokens, contextWindow, planCompaction, buildView, summaryRequest, formatTokens } from "../lib/context.js";
 import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings } from "../lib/assistants.js";
 import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
-import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider } from "../lib/redact.js";
+import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider, compileTerms } from "../lib/redact.js";
+import { highlightParts, mergeChunks } from "../lib/sourceview.js";
+import { editAt, switchVersion, versionInfo, rebuildContent } from "../lib/branches.js";
+import { readFileText, READABLE_ACCEPT, isReadable } from "../lib/fileread.js";
+import { makeAttachment, composeWithAttachments, attachmentLabel, ATTACH_MAX_FILES } from "../lib/pagecontext.js";
 import { ACTIONS, EXTRACT_SCRIPT, makeContext, contextLabel, composeUserContent, captureName, CAPTURE_CHAR_LIMIT } from "../lib/pagecontext.js";
-import { ZONES, ENERGY_METHODS, SAEF_CLASSES, analogies, formatWh, formatG, formatRange, sumReports } from "../lib/energy.js";
+import { ZONES, ENERGY_METHODS, SAEF_CLASSES, analogies, formatWh, formatG, formatRange, sumReports, modelSize } from "../lib/energy.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 const ext = () => globalThis.browser ?? globalThis.chrome; // résolu à l'appel (tests : API simulée après chargement)
@@ -62,6 +67,11 @@ export async function init() {
     redactSlot: $("redact-slot"),
     assistant: $("assistant"),
     meter: $("ctx-meter"),
+    localBadge: $("local-badge"),
+    attachSlot: $("attach-slot"),
+    docFilterSlot: $("docfilter-slot"),
+    btnAttach: $("btn-attach"),
+    attachInput: $("attach-input"),
     slashMenu: $("slash-menu"),
     btnPage: $("btn-page"),
   };
@@ -124,6 +134,7 @@ export async function init() {
   }
 
   function renderSelectors() {
+    queueMicrotask(updateLocalBadge);
     if (document.activeElement === ui.model || !ui.modelCustom.hidden) return; // ne pas écraser un choix en cours
     const list = enabledProviders();
     clear(ui.provider);
@@ -175,6 +186,7 @@ export async function init() {
   // (sinon l'ancien fournisseur de la conversation était ré-affiché), puis la liste de modèles est celle du
   // nouveau fournisseur, rechargée depuis son API si on ne la connaît pas encore.
   ui.provider.addEventListener("change", () => {
+    queueMicrotask(updateLocalBadge);
     const p = currentProvider();
     if (!p) return;
     const needFetch = !p.models?.length && !!p.baseUrl;
@@ -356,11 +368,103 @@ export async function init() {
           : el("span", { class: "ctx-ref" }, label)
       );
     }
+    for (const a of msg.attachments ?? []) bubble.append(el("span", { class: "ctx-ref" }, attachmentLabel({ ...a, text: { length: a.sent ?? a.chars } })));
     if (msg.redacted) bubble.append(el("span", { class: "ctx-ref redacted-ref", title: "Ces valeurs ont été remplacées par des marqueurs dans ce qui a été envoyé au fournisseur." }, `🛡️ ${msg.redacted} donnée(s) masquée(s) à l'envoi`));
     const node = el("div", { class: "msg user" }, bubble);
+    const index = state.conv?.messages.indexOf(msg) ?? -1;
+    if (index >= 0) node.append(userActions(msg, index, node));
     ui.messages.append(node);
     scrollDown();
     return node;
+  }
+
+  // ---- Modifier une question et relancer (feature 025) -------------------------------------------------
+
+  function userActions(msg, i, node) {
+    const row = el("div", { class: "msg-actions user-actions" });
+    const info = versionInfo(state.conv, i);
+    if (info) {
+      const go = (k) => {
+        if (state.running) return;
+        switchVersion(state.conv, i, k);
+        renderConversation();
+        save();
+        $(`#ver-${i}`)?.focus();
+      };
+      row.append(
+        el("button", { class: "iconbtn", type: "button", title: "Version précédente", "aria-label": "Version précédente de cette question", disabled: info.current === 0, onclick: () => go(info.current - 1) }, "‹"),
+        el("span", { class: "versions", id: `ver-${i}`, tabindex: "-1", "aria-label": `Version ${info.current + 1} sur ${info.total}` }, `${info.current + 1}/${info.total}`),
+        el("button", { class: "iconbtn", type: "button", title: "Version suivante", "aria-label": "Version suivante de cette question", disabled: info.current === info.total - 1, onclick: () => go(info.current + 1) }, "›")
+      );
+    }
+    row.append(el("button", { class: "iconbtn", type: "button", title: "Modifier et relancer", "aria-label": "Modifier cette question et relancer", onclick: () => !state.running && startEdit(msg, i, node) }, icon("edit", 14)));
+    return row;
+  }
+
+  function startEdit(msg, i, node) {
+    const area = el("textarea", { class: "edit-box", rows: 3, "aria-label": "Question modifiée" });
+    area.value = msg.display ?? msg.content;
+    const cancel = () => renderConversation();
+    const submitEdit = async () => {
+      const t = area.value.trim();
+      if (!t) return area.focus();
+      await editAndResend(msg, i, t);
+    };
+    area.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        submitEdit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    });
+    node.replaceChildren(
+      el(
+        "div",
+        { class: "bubble editing" },
+        area,
+        msg.suffix ? el("p", { class: "hint" }, "Le contexte joint (page, fichiers) d'origine sera renvoyé avec la question modifiée.") : null,
+        el("div", { class: "row" }, el("button", { class: "btn small primary", type: "button", onclick: submitEdit }, "Envoyer"), el("button", { class: "btn small", type: "button", onclick: cancel }, "Annuler"))
+      )
+    );
+    area.focus();
+  }
+
+  async function editAndResend(orig, i, text) {
+    const provider = currentProvider();
+    const model = getModel();
+    if (!provider || !model) return notice("Choisissez un fournisseur et un modèle.", "warn");
+    const msg = { role: "user", content: rebuildContent(orig, text), ts: Date.now() };
+    for (const k of ["context", "attachments", "suffix"]) if (orig[k]) msg[k] = orig[k];
+    if (orig.suffix) msg.display = text;
+    if (!(await guardAndRedact(msg, text, provider))) return;
+    editAt(state.conv, i, msg);
+    if (i === 0) state.conv.title = text.replace(/\s+/g, " ").slice(0, 60);
+    renderConversation();
+    state.stick = true;
+    await save();
+    await runTurn(provider, model);
+  }
+
+  /** Contrôles avant envoi : assistant confidentiel (023), données sensibles (014/022). false = ne rien envoyer. */
+  async function guardAndRedact(msg, text, provider) {
+    if (effectiveSettings(state.cfg.settings).localOnly && !isLocalProvider(provider)) {
+      notice(`L'assistant « ${activeAssistant(state.cfg.settings)?.name} » est confidentiel : choisissez un fournisseur local (Ollama, LM Studio… sur cet ordinateur ou le réseau privé). « ${provider.name} » est distant : rien n'a été envoyé.`, "warn");
+      return false;
+    }
+    if (state.askingRedaction) return false;
+    state.askingRedaction = true;
+    const decision = await redactionDecision(msg.content, provider).finally(() => (state.askingRedaction = false));
+    if (decision === "cancel") return false;
+    if (decision === "mask") {
+      state.conv.redactions ??= {};
+      const r = redact(msg.content, state.conv.redactions, findSensitive(msg.content, { terms: userTerms() }));
+      msg.content = r.text;
+      msg.redacted = r.count;
+      msg.display ??= text;
+    }
+    return true;
   }
 
   function toolCard(tc) {
@@ -610,7 +714,8 @@ export async function init() {
           "div",
           { class: "source-body" },
           src.url ? el("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", class: "source-link" }, src.url) : null,
-          el("blockquote", {}, src.text)
+          el("blockquote", {}, ...markParts(src.text, src.query)),
+          src.docId ? el("button", { class: "btn small", type: "button", onclick: () => openDocument(src) }, "Voir dans le document") : null
         )
       )
     );
@@ -659,6 +764,36 @@ export async function init() {
   }
 
   // ---- Indicateur énergie / CO2 ---------------------------------------------------------------------
+
+  /** Suggestion d'un modèle plus léger après une question simple (feature 029) ; jamais appliquée sans clic. */
+  function lighterHint(report) {
+    const msgs = state.conv?.messages ?? [];
+    const li = msgs.findLastIndex((m) => m.role === "user");
+    if (li < 0) return null;
+    const q = msgs[li];
+    const usedTools = msgs.slice(li + 1).some((m) => m.role === "tool" || m.toolCalls?.length);
+    const sug = lighterModel({ model: report.model ?? getModel(), models: currentProvider()?.models ?? [], question: q.display ?? q.content, hadContext: !!(q.context || q.attachments?.length), usedTools, sizeOf: modelSize });
+    if (!sug) return null;
+    const node = el(
+      "p",
+      { class: "energy-hint" },
+      `🌱 Pour une question simple comme celle-ci, « ${sug.model} » consommerait ≈ ${sug.ratio} fois moins d'énergie. `,
+      el(
+        "button",
+        {
+          class: "btn small",
+          type: "button",
+          onclick: async () => {
+            await commitModel(sug.model);
+            renderSelectors();
+            node.replaceChildren(`Modèle « ${sug.model} » choisi pour les prochaines questions.`);
+          },
+        },
+        "Utiliser ce modèle"
+      )
+    );
+    return node;
+  }
 
   function energyView(r) {
     const whTxt = formatRange(r.wh, formatWh);
@@ -752,7 +887,7 @@ export async function init() {
         v.end(m);
         if (m.sources?.length) v.setSources(m.sources);
         if (m.energy?.wh && state.cfg.settings.showEnergy !== false) v.setEnergy(m.energy);
-      } else if (m.role === "tool") state.toolViews.get(m.toolCallId)?.setResult(m.content, m.isError);
+      } else if (m.role === "tool") state.toolViews.get(m.toolCallId)?.setResult(m.display ?? m.content, m.isError);
     }
   }
 
@@ -799,8 +934,11 @@ export async function init() {
         state.toolViews.get(ev.toolCall.id)?.setStatus("running", "exécution…");
         setStatus(`Outil en cours : ${ev.def?.name ?? ev.toolCall.name}`);
         break;
+      case "protected":
+        notice(`Masqué avant l'envoi au modèle : ${ev.count} valeur(s) dans ${ev.what}.`);
+        break;
       case "tool-result":
-        state.toolViews.get(ev.message.toolCallId)?.setResult(ev.message.content, ev.message.isError);
+        state.toolViews.get(ev.message.toolCallId)?.setResult(ev.message.display ?? ev.message.content, ev.message.isError);
         setStatus("Génération en cours…");
         save();
         break;
@@ -819,9 +957,18 @@ export async function init() {
         notice(ev.message, "warn");
         break;
       case "energy": {
-        store.recordEnergy(ev.report); // bilan cumulé (feature 020)
+        const s = state.cfg.settings;
+        // Bilan cumulé (020) et budget mensuel (029)
+        store.recordEnergy(ev.report, new Date(), s.energyBudgetWh).then(({ alerts, monthWh }) => {
+          for (const t of alerts)
+            notice(`Budget énergie : ${Math.round(t * 100)} % atteints ce mois-ci (≈ ${formatWh(monthWh)} sur ${formatWh(s.energyBudgetWh)}). Rien n'est bloqué ; détail dans Paramètres → Énergie.`, t >= 1 ? "warn" : "");
+        });
         const v = (ev.message && viewByMsg.get(ev.message)) || current;
-        if (v?.root.isConnected) v.setEnergy(ev.report);
+        if (v?.root.isConnected) {
+          v.setEnergy(ev.report);
+          const hint = s.energySuggest !== false && lighterHint(ev.report);
+          if (hint) v.root.querySelector(".energy")?.after(hint);
+        }
         save();
         break;
       }
@@ -861,8 +1008,9 @@ export async function init() {
     const settings = effectiveSettings(state.cfg.settings); // assistant actif (feature 016)
     const retrieve =
       settings.ragAutoInject && settings.ragCollectionIds.length
-        ? (q) => services.ragSearch({ collectionIds: settings.ragCollectionIds, query: q, topK: settings.ragTopK })
+        ? (q) => services.ragSearch({ collectionIds: settings.ragCollectionIds, query: q, topK: settings.ragTopK, docIds: state.conv?.docFilter ?? null })
         : null;
+    services.registry.docFilter = state.conv?.docFilter?.length ? state.conv.docFilter : null; // feature 027
     try {
       await Promise.race([state.toolsReady, sleep(2500)]); // ne pas bloquer si un serveur MCP est lent
       await maybeCompact(provider, model, settings);
@@ -880,6 +1028,7 @@ export async function init() {
         },
         retrieve,
         summary: state.conv.summary,
+        protect: toolProtector(provider),
       });
     } catch (e) {
       if (e instanceof LLMError && e.status === 429) showRateLimit(e, provider);
@@ -969,18 +1118,15 @@ export async function init() {
     state.conv.model = model;
     state.conv.assistantId = state.cfg.settings.activeAssistantId ?? null;
     const ctx = state.pageCtx;
-    const msg = { role: "user", content: composeUserContent(text, ctx), ts: Date.now() };
-    // Feature 014 : données sensibles détectées → l'utilisateur choisit (ou masquage automatique selon le réglage)
-    if (state.askingRedaction) return false;
-    state.askingRedaction = true;
-    const decision = await redactionDecision(msg.content, provider).finally(() => (state.askingRedaction = false));
-    if (decision === "cancel") return false;
-    if (decision === "mask") {
-      state.conv.redactions ??= {};
-      const r = redact(msg.content, state.conv.redactions);
-      msg.content = r.text;
-      msg.redacted = r.count;
+    const atts = state.attachments ?? [];
+    const composed = composeWithAttachments(composeUserContent(text, ctx), atts);
+    const msg = { role: "user", content: composed, ts: Date.now() };
+    if (composed !== text) msg.suffix = composed.slice(text.length); // contexte joint, réutilisé si la question est modifiée (025)
+    if (!(await guardAndRedact(msg, text, provider))) return false;
+    if (atts.length) {
       msg.display ??= text;
+      msg.attachments = atts.map((a) => ({ name: a.name, chars: a.chars, sent: a.text.length, truncated: a.truncated }));
+      setAttachments([]); // les fichiers accompagnent une seule question (leur texte n'est pas réaffiché)
     }
     if (ctx) {
       msg.display ??= text;
@@ -988,6 +1134,7 @@ export async function init() {
       setPageContext(null); // le contexte accompagne une seule question
     }
     state.conv.messages.push(msg);
+    ui.input.value = ""; // avant l'affichage de la bulle (ses actions dépendent de la conversation)
     if (state.conv.messages.length === 1) state.conv.title = text.replace(/\s+/g, " ").slice(0, 60);
     ui.input.value = "";
     autosize();
@@ -999,14 +1146,100 @@ export async function init() {
     return true;
   }
 
+  // ---- Fichiers joints (feature 024) ---------------------------------------------------------------------
+
+  function setAttachments(list) {
+    state.attachments = list;
+    clear(ui.attachSlot);
+    ui.attachSlot.hidden = !list.length;
+    for (const a of list)
+      ui.attachSlot.append(
+        el(
+          "div",
+          { class: "ctx-chip" },
+          el("span", { class: "ctx-label", title: a.note || a.name }, attachmentLabel(a)),
+          el("button", { class: "btn small", type: "button", title: "Ajouter ce fichier à la base documentaire (collection de navigation)", onclick: () => addToBase({ name: a.name, text: a.full ?? a.text, url: null, source: "file" }) }, "Ajouter à la base"),
+          el("button", { class: "iconbtn", type: "button", title: `Retirer ${a.name}`, "aria-label": `Retirer ${a.name}`, onclick: () => setAttachments(state.attachments.filter((x) => x !== a)) }, icon("x", 14))
+        )
+      );
+  }
+
+  /** Lit les fichiers choisis ou déposés (localement) et les ajoute comme pièces jointes. */
+  async function attachFiles(files) {
+    const list = [...(state.attachments ?? [])];
+    for (const f of files) {
+      if (list.length >= ATTACH_MAX_FILES) {
+        notice(`${ATTACH_MAX_FILES} fichiers au plus par question : « ${f.name} » n'est pas joint.`, "warn");
+        continue;
+      }
+      if (!isReadable(f.name)) {
+        notice(`« ${f.name} » : format non lu (PDF, Word, OpenDocument, PowerPoint, Excel, EPUB, texte, Markdown, CSV, JSON, HTML, code).`, "warn");
+        continue;
+      }
+      setStatus(`Lecture de ${f.name}…`);
+      try {
+        const { text, note } = await readFileText(f, { onProgress: (i, n) => setStatus(`Lecture de ${f.name} : page ${i}/${n}…`) });
+        const used = list.reduce((n, a) => n + a.text.length, 0);
+        const a = makeAttachment(f.name, text, used);
+        if (!a.text) {
+          notice(a.chars ? `« ${f.name} » : plus de place pour joindre du texte à cette question.` : `« ${f.name} » : aucun texte lisible.`, "warn");
+          continue;
+        }
+        list.push({ ...a, note, full: text });
+      } catch (e) {
+        notice(`« ${f.name} » : ${e.message || e}`, "warn");
+      }
+    }
+    setStatus("");
+    setAttachments(list);
+    ui.input.focus();
+  }
+
+  ui.btnAttach.addEventListener("click", () => ui.attachInput.click());
+  ui.attachInput.accept = READABLE_ACCEPT;
+  ui.attachInput.addEventListener("change", () => {
+    if (ui.attachInput.files?.length) attachFiles([...ui.attachInput.files]);
+    ui.attachInput.value = "";
+  });
+  const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+  document.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    document.body.classList.add("dropping");
+  });
+  document.addEventListener("dragleave", (e) => {
+    if (!e.relatedTarget) document.body.classList.remove("dropping");
+  });
+  document.addEventListener("drop", (e) => {
+    document.body.classList.remove("dropping");
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    attachFiles([...e.dataTransfer.files]);
+  });
+
   // ---- Masquage des données sensibles (feature 014) ----------------------------------------------------
+
+  const userTerms = () => compileTerms(state.cfg.settings.redactTerms ?? []).matchers;
+
+  /** Masquage automatique des résultats d'outils et extraits (feature 022), ou null si désactivé. */
+  function toolProtector(provider) {
+    const s = state.cfg.settings;
+    if (!s.redactToolResults || (s.redactMode ?? "ask") === "off" || (s.redactExemptLocal !== false && isLocalProvider(provider))) return null;
+    const terms = userTerms();
+    return (text) => {
+      const found = findSensitive(text, { terms });
+      if (!found.length) return { text, count: 0 };
+      state.conv.redactions ??= {};
+      return redact(text, state.conv.redactions, found);
+    };
+  }
 
   /** "send" (rien à masquer ou envoi tel quel), "mask" ou "cancel". */
   function redactionDecision(content, provider) {
     const s = state.cfg.settings;
     const mode = s.redactMode ?? "ask";
     if (mode === "off" || (s.redactExemptLocal !== false && isLocalProvider(provider))) return Promise.resolve("send");
-    const found = findSensitive(content);
+    const found = findSensitive(content, { terms: userTerms() });
     if (!found.length) return Promise.resolve("send");
     if (mode === "auto") {
       notice(`Masqué avant l'envoi : ${summarizeFindings(found)}.`);
@@ -1116,6 +1349,12 @@ export async function init() {
   async function capture(action, page) {
     const ctx = makeContext(page, { prefer: action === "capture-page" ? "page" : "selection", limit: CAPTURE_CHAR_LIMIT });
     if (!ctx) return notice(page?.unreadable ? UNREADABLE : "Rien à ajouter : aucun texte lisible.", "warn");
+    return addToBase({ name: captureName(ctx), text: ctx.text, url: ctx.url, source: ctx.kind, truncated: ctx.truncated });
+  }
+
+  /** Ajoute un texte (page, sélection, fichier joint) à la collection de navigation, créée au besoin. */
+  async function addToBase(doc) {
+    const ctx = { kind: doc.source, url: doc.url, text: String(doc.text ?? "").slice(0, CAPTURE_CHAR_LIMIT), truncated: !!doc.truncated || String(doc.text ?? "").length > CAPTURE_CHAR_LIMIT, title: doc.name };
     const s = state.cfg.settings;
     let col = s.ragCaptureCollectionId ? await ragdb.getCollection(s.ragCaptureCollectionId).catch(() => null) : null;
     let created = false;
@@ -1128,14 +1367,14 @@ export async function init() {
       const active = s.ragCollectionIds.includes(col.id) ? s.ragCollectionIds : [...s.ragCollectionIds, col.id];
       await patchSettings({ ragCaptureCollectionId: col.id, ragCollectionIds: active });
     }
-    const n = notice(`Ajout de « ${ctx.title} » à la base documentaire…`);
+    const n = notice(`Ajout de « ${doc.name} » à la base documentaire…`);
     try {
       const embedFn = col.embedding ? await services.getEmbedder(col.embedding) : null;
       if (col.embedding && !embedFn) throw new Error("le fournisseur d'embeddings de cette collection est introuvable.");
       const before = ctx.kind === "page" && ctx.url ? (await ragdb.listDocuments(col.id)).some((d) => d.url === ctx.url && d.source === "page") : false;
       await ragdb.addDocument(
         col.id,
-        { name: captureName(ctx), text: ctx.text, url: ctx.url, source: ctx.kind },
+        { name: doc.name, text: ctx.text, url: ctx.url, source: ctx.kind },
         {
           chunkSize: s.ragChunkSize,
           overlap: s.ragChunkOverlap,
@@ -1145,7 +1384,7 @@ export async function init() {
       );
       n.className = "notice ok";
       n.textContent =
-        `Ajouté à « ${col.name} »${created ? " (collection créée et activée pour vos questions)" : ""} : ${captureName(ctx)}` +
+        `Ajouté à « ${col.name} »${created ? " (collection créée et activée pour vos questions)" : ""} : ${doc.name}` +
         (before ? " — version précédente remplacée" : "") +
         (ctx.truncated ? " — texte tronqué" : "") +
         ".";
@@ -1210,6 +1449,7 @@ export async function init() {
     state.conv = null;
     state.toolViews.clear();
     await store.setLastConversationId(null);
+    renderDocFilter();
     renderWelcome();
     renderSelectors();
     closePanel();
@@ -1230,6 +1470,7 @@ export async function init() {
       refreshTools(true);
     }
     renderConversation();
+    renderDocFilter();
     renderSelectors();
     closePanel();
   }
@@ -1254,7 +1495,7 @@ export async function init() {
     if (!state.panel) panelOpener = document.activeElement !== document.body ? document.activeElement : null;
     state.panel = kind;
     ui.panel.hidden = false;
-    ui.panel.setAttribute("aria-label", kind === "history" ? "Historique" : "Outils et connaissances");
+    ui.panel.setAttribute("aria-label", kind === "history" ? "Historique" : kind === "document" ? "Document cité" : "Outils et connaissances");
     positionPanel();
     renderPanel(true);
   }
@@ -1263,9 +1504,110 @@ export async function init() {
     const frag = document.createDocumentFragment();
     if (kind === "history") await buildHistory(frag);
     else if (kind === "tools") await buildTools(frag);
+    else if (kind === "document") await buildDocument(frag);
     if (state.panel !== kind) return;
     clear(ui.panel).append(frag);
     if (focus) ui.panel.querySelector("input, select, textarea, button:not(.panel-head button)")?.focus();
+    if (kind === "document") ui.panel.querySelector(".doc-chunk.cited")?.scrollIntoView?.({ block: "center" });
+  }
+
+  // ---- Source précise et limitation aux documents choisis (feature 027) --------------------------------
+
+  /** Texte avec les mots de la recherche surlignés (éléments <mark>, jamais de HTML). */
+  const markParts = (text, query) => highlightParts(text, query).map((p) => (typeof p === "string" ? p : el("mark", { class: "hl" }, p.mark)));
+
+  function openDocument(src) {
+    state.docSource = src;
+    if (state.panel === "document") return renderPanel(true);
+    openPanel("document");
+  }
+
+  async function buildDocument(frag) {
+    const src = state.docSource;
+    const data = src?.docId ? await ragdb.documentChunks(src.docId) : null;
+    frag.append(panelHead(data ? data.doc.name : "Document"));
+    if (!data) return frag.append(el("p", { class: "muted" }, "Ce document n'est plus dans la base documentaire (supprimé ou collection réindexée)."));
+    const chunks = mergeChunks(data.chunks);
+    const body = el("div", { class: "doc-view" });
+    let cited = null;
+    for (const c of chunks) {
+      const isCited = c.idx === src.idx;
+      const node = el("div", { class: `doc-chunk${isCited ? " cited" : ""}`, "data-idx": String(c.idx), tabindex: isCited ? "-1" : null }, ...(isCited ? markParts(c.text, src.query) : [c.text]));
+      if (isCited) cited = node;
+      body.append(node);
+    }
+    // Passages précédent / suivant contenant les mots de la recherche
+    const hits = [...body.children].filter((n) => highlightParts(n.textContent, src.query).some((p) => typeof p !== "string"));
+    const go = (dir) => {
+      const cur = body.querySelector(".doc-chunk.cited") ?? cited;
+      const i = hits.indexOf(cur);
+      const next = hits[i + dir] ?? (i < 0 ? hits[0] : null);
+      if (!next || next === cur) return;
+      cur?.classList.remove("cited");
+      cur?.replaceChildren(cur.textContent);
+      next.classList.add("cited");
+      next.replaceChildren(...markParts(next.textContent, src.query));
+      next.setAttribute("tabindex", "-1");
+      next.scrollIntoView?.({ block: "center" });
+      next.focus();
+    };
+    frag.append(
+      el("p", { class: "hint" }, `Passage cité [${src.n}]${data.doc.url ? ` — source : ${data.doc.url}` : ""}. Mots de la recherche surlignés.`),
+      el(
+        "div",
+        { class: "row" },
+        el("button", { class: "btn small", type: "button", disabled: hits.length < 2, onclick: () => go(-1) }, "‹ Passage précédent"),
+        el("button", { class: "btn small", type: "button", disabled: hits.length < 2, onclick: () => go(1) }, "Passage suivant ›")
+      ),
+      body
+    );
+  }
+
+  function setDocFilter(ids) {
+    if (!state.conv) state.conv = store.newConversation();
+    state.conv.docFilter = ids.length ? ids : undefined;
+    renderDocFilter();
+    if (state.conv.messages.length) save();
+  }
+
+  function renderDocFilter() {
+    const ids = state.conv?.docFilter ?? [];
+    clear(ui.docFilterSlot);
+    ui.docFilterSlot.hidden = !ids.length;
+    if (!ids.length) return;
+    ui.docFilterSlot.append(
+      el(
+        "div",
+        { class: "ctx-chip" },
+        el("span", { class: "ctx-label", title: "La recherche documentaire de cette conversation est limitée aux documents choisis (panneau Outils)." }, `📚 ${ids.length} document(s) seulement`),
+        el("button", { class: "iconbtn", type: "button", title: "Retirer la limite", "aria-label": "Retirer la limite aux documents choisis", onclick: () => setDocFilter([]) }, icon("x", 14))
+      )
+    );
+  }
+
+  /** Liste des documents d'une collection, à cocher pour limiter la conversation (panneau Outils). */
+  function docFilterPicker(c) {
+    const box = el("details", { class: "doc-filter" }, el("summary", {}, "Limiter cette conversation à certains documents…"));
+    box.addEventListener(
+      "toggle",
+      async () => {
+        if (!box.open || box.dataset.loaded) return;
+        box.dataset.loaded = "1";
+        const docs = await ragdb.listDocuments(c.id);
+        for (const d of docs)
+          box.append(
+            checkbox(d.name, (state.conv?.docFilter ?? []).includes(d.id), (on) => {
+              const set = new Set(state.conv?.docFilter ?? []);
+              if (on) set.add(d.id);
+              else set.delete(d.id);
+              setDocFilter([...set]);
+            })
+          );
+        if (!docs.length) box.append(el("p", { class: "muted" }, "Aucun document."));
+      },
+      { once: false }
+    );
+    return box;
   }
 
   const panelHead = (title, ...extra) =>
@@ -1575,6 +1917,7 @@ export async function init() {
           refreshTools();
         })
       );
+      if (s.ragCollectionIds.includes(c.id) && c.docCount) rag.append(docFilterPicker(c));
     }
     if (collections.length) {
       rag.append(
@@ -1686,7 +2029,22 @@ export async function init() {
   ui.input.addEventListener("blur", () => setTimeout(closeSlash, 150));
 
   // ---- Assistants (feature 016) ------------------------------------------------------------------------
+  /** Badge : « 🔒 Local » (assistant confidentiel) ou « local » (fournisseur courant sur cette machine / ce réseau). */
+  function updateLocalBadge() {
+    const strict = effectiveSettings(state.cfg.settings).localOnly;
+    const local = isLocalProvider(currentProvider());
+    ui.localBadge.hidden = !strict && !local;
+    ui.localBadge.className = strict ? (local ? "badge ok" : "badge error") : "badge";
+    ui.localBadge.textContent = strict ? (local ? "🔒 Local" : "🔒 Local requis") : "local";
+    ui.localBadge.title = strict
+      ? local
+        ? "Assistant confidentiel : fournisseur, outils et embeddings locaux uniquement — aucune donnée ne quitte cet ordinateur ou le réseau privé."
+        : "Assistant confidentiel : le fournisseur choisi est distant, l'envoi sera bloqué."
+      : "Le fournisseur courant est local : les questions ne quittent pas cet ordinateur ou le réseau privé.";
+  }
+
   function renderAssistants() {
+    updateLocalBadge();
     const list = state.cfg.settings.assistants ?? [];
     clear(ui.assistant);
     ui.assistant.hidden = !list.length;

@@ -28,7 +28,8 @@
     "unlimitedStorage",
     "menus",
     "activeTab",
-    "scripting"
+    "scripting",
+    "identity"
   ],
   "optional_host_permissions": [
     "<all_urls>"

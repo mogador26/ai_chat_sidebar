@@ -11,7 +11,7 @@
   <header id="top">
     <div class="app-title" id="app-title" hidden></div>
     <div id="lock-slot"></div>
-    <select id="assistant" title="Assistant" aria-label="Assistant" hidden></select>
+    <div class="assistant-row"><select id="assistant" title="Assistant" aria-label="Assistant" hidden></select><span id="local-badge" hidden></span></div>
     <div class="selectors">
       <select id="provider" title="Fournisseur" aria-label="Fournisseur"></select>
       <select id="model" title="Modèle" aria-label="Modèle"></select>
@@ -38,8 +38,12 @@
     <div class="status-row"><div id="status" role="status"></div><span id="ctx-meter" hidden></span></div>
     <div id="redact-slot" hidden></div>
     <div id="context-slot" hidden></div>
+    <div id="attach-slot" hidden></div>
+    <div id="docfilter-slot" hidden></div>
     <ul id="slash-menu" role="listbox" aria-label="Prompts personnels" hidden></ul>
     <form id="composer">
+      <button id="btn-attach" class="iconbtn" type="button" title="Joindre des fichiers (ou glissez-les sur le chat)" aria-label="Joindre des fichiers" data-icon="clip"></button>
+      <input id="attach-input" type="file" multiple hidden aria-hidden="true" tabindex="-1">
       <textarea id="input" rows="1" placeholder="Écrire un message… (/ pour vos prompts)" aria-label="Message" aria-autocomplete="list" aria-controls="slash-menu"></textarea>
       <button id="send" class="btn primary" type="submit" title="Envoyer (Entrée)"></button>
     </form>

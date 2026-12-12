@@ -51,3 +51,26 @@ test("résumé pour le bandeau, fournisseur local", () => {
   assert.equal(isLocalProvider({ baseUrl: "http://192.168.1.5:8080" }), true);
   assert.equal(isLocalProvider({ baseUrl: "https://api.openai.com/v1" }), false);
 });
+
+// ---- Feature 022 : termes personnels ---------------------------------------------------------------------
+
+import { compileTerms } from "../lib/redact.js";
+
+test("termes personnels : casse et accents ignorés, mots entiers, motifs /…/, erreurs signalées", () => {
+  const { matchers, errors } = compileTerms(["Société Dupont", "Projet Hermès", "/DOS-\\d{6}/", "ab", "/[/"]);
+  assert.equal(matchers.length, 3);
+  assert.deepEqual(errors, ["« ab » : 3 caractères au moins.", "« /[/ » : motif invalide."]);
+  const t = "La SOCIETE DUPONT pour le projet hermes (dossier DOS-123456), pas Hermésien ni DOS-12.";
+  assert.deepEqual(
+    findSensitive(t, { terms: matchers }).map((f) => [f.type, f.value]),
+    [["term", "SOCIETE DUPONT"], ["term", "projet hermes"], ["term", "DOS-123456"]]
+  );
+  const map = {};
+  const r = redact(t, map, findSensitive(t, { terms: matchers }));
+  assert.equal(r.text, "La [TERME 1] pour le [TERME 2] (dossier [TERME 3]), pas Hermésien ni DOS-12.");
+  // Variante d'écriture d'un même terme : même marqueur
+  const r2 = redact("Société Dupont", map, findSensitive("Société Dupont", { terms: matchers }));
+  assert.equal(r2.text, "[TERME 1]");
+  assert.equal(summarize(findSensitive(t, { terms: matchers })), "3 termes personnels");
+  assert.deepEqual(findSensitive(r.text, { terms: matchers }), [], "déjà masqué");
+});

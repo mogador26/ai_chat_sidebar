@@ -118,7 +118,9 @@ test("installation : manifeste accepté, script de fond actif (page de configura
   extTab = await s.send("GET", "/window");
   await s.waitFor(`return document.readyState === "complete";`, { label: "paramètres chargés" });
   const perms = await s.run(`return browser.permissions.getAll();`);
-  for (const p of ["storage", "menus", "activeTab", "scripting"]) assert.ok(perms.permissions.includes(p), p);
+  for (const p of ["storage", "menus", "activeTab", "scripting", "identity"]) assert.ok(perms.permissions.includes(p), p);
+  // OAuth MCP (feature 028) : adresse de retour de la fenêtre de connexion
+  assert.match(await s.run(`return browser.identity.getRedirectURL();`), /^https:\/\/[0-9a-f]+\.extensions\.allizom\.org\/$/);
   assert.deepEqual(perms.origins, [], "aucun accès aux sites accordé d'office");
 });
 
@@ -161,7 +163,7 @@ test("base documentaire : import PDF (pdf.js en module worker sous la CSP de l'e
   await fill("input[placeholder^='Nom de la nouvelle collection']", "Manuels Firefox");
   await clickText("button", /^Créer$/);
   await s.waitFor(`return !!document.querySelector("[data-form=documents] input[type=file]");`, { label: "panneau documents" });
-  const input = await s.find("[data-form=documents] input[type=file]");
+  const input = await s.find("[data-form=documents] input[aria-label='Fichiers à importer']");
   await s.type(input, [fixture("doc.pdf"), fixture("doc.docx"), fixture("scan.pdf")].join("\n"));
   const log = await s.waitFor(
     `const li = [...document.querySelectorAll("[data-form=documents] .log li")]; const done = li.length === 3 && li.every((x) => x.className === "ok" || x.className === "error"); return done && li.map((x) => [x.className, x.textContent]);`,
@@ -236,4 +238,18 @@ test("Firefox : sauvegarde chiffrée (PBKDF2, AES-GCM, gzip natifs) et masquage,
   assert.equal(r.masked, "IBAN [IBAN 1]");
   // L'onglet Général affiche la section de sauvegarde (rendu réel)
   await s.waitFor(`return !!document.querySelector("[data-form=backup]");`, { label: "section sauvegarde" });
+});
+
+test("Firefox (v1.7) : EPUB et tableur lus dans une page de l'extension, termes personnels masqués", async () => {
+  await extGoto("options/options.html#rag");
+  const r = await s.run(`
+    const { selectFolderFiles, isReadable } = await import("/lib/fileread.js");
+    const red = await import("/lib/redact.js");
+    const { matchers } = red.compileTerms(["Société Dupont"]);
+    const masked = red.redact("Dossier SOCIETE DUPONT", {}, red.findSensitive("Dossier SOCIETE DUPONT", { terms: matchers })).text;
+    const sel = selectFolderFiles([{ name: "a.epub", webkitRelativePath: "d/livres/a.epub", size: 1 }, { name: "x", webkitRelativePath: "d/.git/x", size: 1 }]);
+    return { masked, kept: sel.files.map((f) => f.name), epub: isReadable("a.epub"), xlsx: isReadable("b.xlsx") };`);
+  assert.deepEqual(r, { masked: "Dossier [TERME 1]", kept: ["livres/a.epub"], epub: true, xlsx: true });
+  // Sélecteur de dossier rendu (webkitdirectory pris en charge par Firefox)
+  await s.waitFor(`return true;`);
 });

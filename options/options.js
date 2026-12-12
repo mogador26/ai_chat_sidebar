@@ -1,5 +1,7 @@
 // Page de paramètres : fournisseurs IA (URL + token), serveurs MCP, RAG, réglages généraux.
-import { newPrompt, newAssistant } from "../lib/assistants.js";
+import { newPrompt, newAssistant, isLocalUrl } from "../lib/assistants.js";
+import { compileTerms } from "../lib/redact.js";
+import { discoverResource, login as oauthLogin } from "../lib/oauth.js";
 import { summarizeLog, logToCsv } from "../lib/energylog.js";
 import { formatWh, formatG, analogies } from "../lib/energy.js";
 import { download } from "../lib/history.js";
@@ -13,7 +15,8 @@ import { ToolRegistry } from "../lib/tools.js";
 import * as ragdb from "../lib/ragdb.js";
 import { createServices } from "../lib/services.js";
 import { isSqliteBuffer, readChromaSqlite, parseChromaJson, chromaToDocuments } from "../lib/chroma.js";
-import { extractDocument, isExtractable, LEGACY_EXT } from "../lib/docextract.js";
+import { isExtractable } from "../lib/docextract.js";
+import { readFileText, READABLE_ACCEPT, selectFolderFiles } from "../lib/fileread.js";
 import { ZONES, ENERGY_METHODS } from "../lib/energy.js";
 import { maskSecret } from "../lib/vault.js";
 import { webSearch, WEB_ENGINES, webOrigins } from "../lib/web.js";
@@ -517,7 +520,7 @@ export async function init() {
     return el(
       "div",
       { class: `card${s.enabled === false ? " off" : ""}`, dataset: { id: s.id } },
-      el("div", { class: "card-head" }, el("span", { class: "title" }, s.name || s.url), el("span", { class: "badge" }, s.transport === "auto" ? "transport auto" : s.transport), s.enabled === false ? el("span", { class: "badge warn" }, "désactivé") : null),
+      el("div", { class: "card-head" }, el("span", { class: "title" }, s.name || s.url), el("span", { class: "badge" }, s.transport === "auto" ? "transport auto" : s.transport), s.oauth?.accessToken ? el("span", { class: "badge ok", title: `Connecté via ${s.oauth.issuer}` }, "OAuth ✓") : null, s.enabled === false ? el("span", { class: "badge warn" }, "désactivé") : null),
       el("p", { class: "url" }, s.url, tokenInfo(s.token)),
       el(
         "div",
@@ -575,12 +578,94 @@ export async function init() {
           el("ul", { class: "toollist" }, ...tools.map((x) => el("li", {}, el("strong", {}, x.name), x.description ? el("span", { class: "d" }, ` — ${x.description.slice(0, 140)}`) : null)))
         );
       } catch (e) {
-        msg.set(`Échec : ${e.message || e}${e.status === 401 || e.status === 403 ? "\nVérifiez le token / les en-têtes d'authentification." : ""}`, "error");
+        if (e.status === 401 && !server.token) {
+          msg.set("Ce serveur demande une connexion (OAuth).", "warn");
+          oauthOffer(server, e.wwwAuthenticate);
+        } else msg.set(`Échec : ${e.message || e}${e.status === 401 || e.status === 403 ? "\nVérifiez le token / les en-têtes d'authentification." : ""}`, "error");
       } finally {
         t.dispose();
         client.close().catch(() => {});
       }
     };
+
+    // ---- Connexion OAuth (feature 028) ----
+    const oauthBox = el("div", { class: "oauth", "data-form": "oauth" });
+    const clientId = el("input", { type: "text", value: draft.oauth?.clientId && !draft.oauth?.registrationEndpoint ? draft.oauth.clientId : "", placeholder: "facultatif : si le service n'accepte pas l'enregistrement automatique", spellcheck: false, autocomplete: "off" });
+    const saveServer = async (server) => {
+      const c = await store.loadConfig();
+      const i = c.mcpServers.findIndex((x) => x.id === server.id);
+      if (i === -1) c.mcpServers.push(server);
+      else c.mcpServers[i] = server;
+      await store.saveMcpServers(c.mcpServers);
+    };
+    const paintOAuth = () => {
+      clear(oauthBox);
+      if (!draft.oauth?.accessToken) return;
+      oauthBox.append(
+        el("p", { class: "flash ok" }, `Connecté via ${draft.oauth.issuer}${draft.oauth.expiresAt ? ` — jeton renouvelé automatiquement (expire le ${new Date(draft.oauth.expiresAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })})` : ""}.`),
+        el(
+          "button",
+          {
+            class: "btn small",
+            type: "button",
+            onclick: async () => {
+              draft.oauth = null;
+              const v = read();
+              if (!v.error) await saveServer({ ...v.server, oauth: null });
+              paintOAuth();
+              setNotice("Déconnecté : les jetons OAuth ont été effacés.");
+            },
+          },
+          "Se déconnecter"
+        )
+      );
+    };
+    /** Après un refus 401 : service de connexion détecté, bouton « Se connecter ». */
+    async function oauthOffer(server, wwwAuthenticate) {
+      clear(oauthBox).append(el("p", { class: "hint" }, "Recherche du service de connexion…"));
+      let info;
+      try {
+        info = await discoverResource(server.url, { wwwAuthenticate });
+      } catch (e) {
+        return clear(oauthBox).append(el("p", { class: "flash error" }, `Service de connexion introuvable : ${e.message}`));
+      }
+      const go = el("button", { class: "btn primary", type: "button" }, "Se connecter");
+      go.addEventListener("click", () => {
+        // Dans le clic : accès au serveur d'autorisation (la fenêtre de connexion utilise la permission identity)
+        const perm = api?.permissions?.request ? Promise.resolve(api.permissions.request({ origins: [originPattern(info.issuer)] })).catch(() => false) : Promise.resolve(true);
+        go.disabled = true;
+        perm.then(async (ok) => {
+          if (ok === false) {
+            go.disabled = false;
+            return msg.set("Accès au service de connexion refusé : connexion impossible.", "error");
+          }
+          msg.set("Connexion en cours : terminez-la dans la fenêtre du service…", "info");
+          try {
+            const oauth = await oauthLogin({
+              mcpUrl: server.url,
+              resourceInfo: info,
+              clientId: clientId.value.trim(),
+              redirectUri: api.identity.getRedirectURL(),
+              launch: (url) => api.identity.launchWebAuthFlow({ url, interactive: true }),
+            });
+            draft.oauth = oauth;
+            const v = read();
+            await saveServer({ ...(v.server ?? server), oauth });
+            paintOAuth();
+            runTest({ ...(v.server ?? server), oauth }, Promise.resolve(true));
+          } catch (e) {
+            go.disabled = false;
+            msg.set(`Connexion impossible : ${e.message || e}`, "error");
+          }
+        });
+      });
+      clear(oauthBox).append(
+        el("p", {}, `Service de connexion : ${info.issuer}`),
+        field("Identifiant client", clientId, "Laissez vide : l'extension s'enregistre automatiquement auprès du service quand il le permet."),
+        el("div", { class: "row" }, go)
+      );
+    }
+    paintOAuth();
 
     return el(
       "div",
@@ -596,6 +681,7 @@ export async function init() {
         field("En-têtes HTTP supplémentaires", headers, "Optionnel. Une ligne par en-tête : Nom: valeur. (Si vous définissez Authorization ici, le token ci-dessus est ignoré.)", "span2"),
         el("div", { class: "span2" }, enabled.row)
       ),
+      oauthBox,
       msg,
       el(
         "div",
@@ -835,28 +921,6 @@ export async function init() {
     );
   }
 
-  const BINARY_EXT = /\.(doc|xls|ppt|rtf|png|jpe?g|gif|webp|zip|gz|7z|rar|exe|bin|mp[34]|mov)$/i;
-
-  // pdf.js (vendor/pdfjs, copie conforme) n'est chargé qu'au premier PDF importé.
-  let pdfjsPromise = null;
-  const loadPdfjs = () =>
-    (pdfjsPromise ??= (globalThis.__AICHAT_LOAD_PDFJS__?.() ??
-      import("../vendor/pdfjs/pdf.min.mjs").then((m) => {
-        m.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
-        return m;
-      })).catch((e) => {
-      pdfjsPromise = null;
-      throw e;
-    }));
-  const MAX_FILE = 20 * 1024 * 1024;
-
-  function htmlToText(html) {
-    const doc = new DOMParser().parseFromString(html, "text/html"); // document inerte : aucun script exécuté
-    doc.querySelectorAll("script,style,noscript,template").forEach((n) => n.remove());
-    doc.querySelectorAll("p,div,li,tr,h1,h2,h3,h4,h5,h6,br,section,article,pre,blockquote").forEach((n) => n.after(doc.createTextNode("\n")));
-    return (doc.body?.textContent ?? "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
-  }
-
   const MAX_SQLITE = 500 * 1024 * 1024;
   const stem = (name) => name.replace(/\.[^.]+$/, "");
 
@@ -867,9 +931,7 @@ export async function init() {
    */
   async function fileToDocuments(file, onProgress) {
     if (isExtractable(file.name)) {
-      if (file.size > MAX_FILE) throw new Error("fichier trop volumineux (max. 20 Mo).");
-      const bytes = new Uint8Array(file.buffer ?? (await file.arrayBuffer()));
-      const { text, note } = await extractDocument({ name: file.name, bytes }, { loadPdfjs, onProgress });
+      const { text, note } = await readFileText(file, { onProgress });
       return { docs: [{ name: file.name, text }], note, warnings: [] };
     }
     if (/\.(sqlite3?|db)$/i.test(file.name) || file.buffer) {
@@ -881,7 +943,7 @@ export async function init() {
       const n = collections.reduce((a, c) => a + c.records.length, 0);
       return { docs, note: `base Chroma : ${collections.length} collection(s), ${n} enregistrement(s)`, warnings };
     }
-    const text = file.content ?? (await readFileAsText(file));
+    const { text } = await readFileText(file);
     if (/\.(json|jsonl|ndjson)$/i.test(file.name)) {
       const parsed = parseChromaJson(text);
       if (parsed) {
@@ -891,17 +953,6 @@ export async function init() {
       }
     }
     return { docs: [{ name: file.name, text }], note: "", warnings: [] };
-  }
-
-  async function readFileAsText(file) {
-    if (LEGACY_EXT.test(file.name))
-      throw new Error("format non pris en charge : enregistrez-le en .docx, .odt, .pptx, .xlsx, .ods ou PDF (les anciens formats .doc / .ppt / .xls ne sont pas lus).");
-    if (BINARY_EXT.test(file.name)) throw new Error("format non supporté (convertissez-le en texte, Markdown ou HTML).");
-    if (file.size > MAX_FILE) throw new Error("fichier trop volumineux (max. 20 Mo).");
-    let text = await file.text();
-    if (text.includes("\u0000")) throw new Error("fichier binaire non supporté.");
-    if (/\.html?$/i.test(file.name)) text = htmlToText(text);
-    return text;
   }
 
   /** Importe des fichiers (ou pseudo-fichiers { name, size, text() }) dans une collection. */
@@ -1002,8 +1053,18 @@ export async function init() {
         rerender();
       }
     };
-    const picker = el("input", { type: "file", multiple: true, accept: ".pdf,.docx,.odt,.pptx,.odp,.xlsx,.ods,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.sqlite3,.sqlite,.db,.html,.htm,.xml,.log,.yaml,.yml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sh,.sql,.rst,.tex,text/*" });
+    const picker = el("input", { type: "file", multiple: true, accept: `${READABLE_ACCEPT},.sqlite3,.sqlite,.db`, "aria-label": "Fichiers à importer" });
     picker.addEventListener("change", () => picker.files?.length && run([...picker.files]));
+    // Import d'un dossier entier, sous-dossiers compris (feature 026)
+    const folder = el("input", { type: "file", multiple: true, webkitdirectory: true, "aria-label": "Dossier à importer" });
+    folder.addEventListener("change", () => {
+      if (!folder.files?.length) return;
+      const { files, skipped, error } = selectFolderFiles([...folder.files]);
+      if (error) return ui.log(`Dossier : ${error}`, "error");
+      ui.log(`Dossier : ${files.length} fichier(s) à importer, ${skipped} ignoré(s) (fichiers cachés, node_modules, formats non lus).`);
+      if (files.length) run(files);
+      folder.value = "";
+    });
     const pasteName = el("input", { type: "text", placeholder: "Nom du document (ex. notes.md)" });
     const pasteText = el("textarea", { rows: 5, placeholder: "Collez du texte ici…" });
     const addPaste = el(
@@ -1029,8 +1090,9 @@ export async function init() {
         "div",
         { class: "import" },
         el("strong", {}, "Importer des fichiers"),
-        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp, .ods), PowerPoint (.pptx), Excel (.xlsx : une section par feuille), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls."),
+        el("p", { class: "hint" }, "PDF (texte, avec numéros de page), Word (.docx), OpenDocument (.odt, .odp, .ods), PowerPoint (.pptx), Excel (.xlsx : une section par feuille), livres EPUB (sans DRM), texte, Markdown, CSV, JSON, HTML, code source… ainsi que ChromaDB (base chroma.sqlite3 ou export JSON/JSONL : un document par source, ré-indexé avec les embeddings de cette collection). Non pris en charge : PDF scannés (pas de reconnaissance de caractères), anciens formats .doc / .ppt / .xls."),
         picker,
+        el("div", { class: "field", style: "margin-top:12px" }, el("span", { class: "label" }, "Ou importer un dossier (avec ses sous-dossiers)"), folder),
         el("div", { class: "field", style: "margin-top:12px" }, el("span", { class: "label" }, "Ou coller du texte"), pasteName, pasteText),
         el("div", { class: "row" }, addPaste),
         progress,
@@ -1170,6 +1232,8 @@ export async function init() {
       ...o,
       token: includeSecrets ? o.token : "",
       headers: includeSecrets ? o.headers : Object.fromEntries(Object.entries(o.headers || {}).filter(([k]) => !SECRET_HEADER.test(k))),
+      // Jetons OAuth (feature 028) : jamais dans l'export JSON, même avec les secrets (sauvegarde chiffrée seulement)
+      ...(o.oauth ? { oauth: { ...o.oauth, accessToken: "", refreshToken: "", clientSecret: "", expiresAt: null } } : {}),
     });
     const { approvedTools, ...settings } = cfg.settings; // les autorisations ne s'exportent pas
     if (!includeSecrets) settings.webSearchToken = "";
@@ -1205,10 +1269,12 @@ export async function init() {
         const same = old && sameOrigin(item[urlKey], old[urlKey]);
         if (!item.token) item.token = same && old.token ? old.token : ""; // token local conservé seulement pour la même origine
         if (Object.keys(item.headers || {}).length === 0) item.headers = same ? old.headers : {};
+        if ("oauth" in item && same && old.oauth?.accessToken) item.oauth = old.oauth; // connexion OAuth locale conservée (même origine)
         return item;
       });
     await store.saveProviders(merge(data.providers, cur.providers, (x) => store.newProvider(x), "baseUrl"));
-    await store.saveMcpServers(merge(data.mcpServers, cur.mcpServers, (x) => store.newMcpServer(x), "url"));
+    // Jetons OAuth importés ignorés (feature 028) : il faut se reconnecter
+    await store.saveMcpServers(merge(data.mcpServers, cur.mcpServers, (x) => store.newMcpServer({ ...x, oauth: x.oauth ? { ...x.oauth, accessToken: "", refreshToken: "", clientSecret: "" } : null }), "url"));
     await store.saveRemoteRag(merge(data.remoteRag, cur.remoteRag, (x) => store.newRemoteRag(x), "url"));
     // Réglages de sécurité jamais importés : autorisations « toujours » et désactivation des confirmations.
     const { approvedTools, confirmTools, ...settings } = data.settings ?? {};
@@ -1559,6 +1625,17 @@ export async function init() {
     redactMode.addEventListener("change", () => saved({ redactMode: redactMode.value }));
     const redactLocal = check("Ne pas contrôler les fournisseurs locaux (localhost, réseau privé)", s.redactExemptLocal !== false);
     redactLocal.input.addEventListener("change", () => saved({ redactExemptLocal: redactLocal.input.checked }));
+    const redactTools = check("Masquer aussi les résultats d'outils et les extraits documentaires (automatique)", !!s.redactToolResults);
+    redactTools.input.addEventListener("change", () => saved({ redactToolResults: redactTools.input.checked }));
+    const termsBox = el("textarea", { rows: 4, placeholder: "Société Dupont\nProjet Hermès\n/DOS-\\d{6}/", spellcheck: false });
+    termsBox.value = (s.redactTerms ?? []).join("\n");
+    const termsMsg = flashBox();
+    termsBox.addEventListener("change", async () => {
+      const list = termsBox.value.split("\n").map((t) => t.trim()).filter(Boolean);
+      const { errors } = compileTerms(list);
+      await store.saveSettings({ redactTerms: list });
+      termsMsg.set(errors.length ? `Enregistré. Ignorés : ${errors.join(" ")}` : `Enregistré (${list.length} terme(s)).`, errors.length ? "error" : "ok");
+    });
 
     // ---- Affichage (popup / barre latérale) ----
     const mode = el("select", {}, el("option", { value: "sidebar", text: "Barre latérale (défaut)" }), el("option", { value: "popup", text: "Fenêtre popup" }));
@@ -1616,8 +1693,11 @@ export async function init() {
       el(
         "div",
         { class: "grid" },
-        field("Avant l'envoi d'une question", redactMode, "Détection locale des adresses e-mail, téléphones, IBAN, numéros de sécurité sociale, cartes bancaires, clés d'API et adresses IP. Masquées, elles sont remplacées par des marqueurs ([E-MAIL 1]…) dans ce qui part vers le fournisseur ; vous voyez toujours les vraies valeurs. Les résultats d'outils et extraits documentaires ne sont pas contrôlés."),
-        el("div", { class: "span2" }, redactLocal.row)
+        field("Avant l'envoi d'une question", redactMode, "Détection locale des adresses e-mail, téléphones, IBAN, numéros de sécurité sociale, cartes bancaires, clés d'API et adresses IP. Masquées, elles sont remplacées par des marqueurs ([E-MAIL 1]…) dans ce qui part vers le fournisseur ; vous voyez toujours les vraies valeurs. Les résultats d'outils et extraits documentaires sont contrôlés si l'option ci-dessous est cochée."),
+        el("div", { class: "span2" }, redactLocal.row),
+        field("Termes personnels à masquer", termsBox, "Un par ligne : noms de clients, de projets, numéros de dossiers… Casse et accents ignorés, mots entiers. Motif avancé : /expression/ (ex. /DOS-\\d{6}/).", "span2"),
+        el("div", { class: "span2" }, termsMsg),
+        el("div", { class: "span2" }, redactTools.row)
       ),
       el("h3", {}, "Limite de requêtes (HTTP 429)"),
       el("div", { class: "grid" }, numberField("Attente avant de proposer la relance (secondes)", "rateLimitWaitSec", { min: 1, max: 3600, hint: "Défaut : 180 s (3 minutes). Si le serveur envoie un en-tête Retry-After plus long, il est respecté." }), el("div", { class: "span2" }, autoRetry.row)),
@@ -1756,7 +1836,10 @@ export async function init() {
       Array.isArray(a.ragCollectionIds) ? `${a.ragCollectionIds.length} collection(s)` : "collections par défaut",
       { inherit: "web par défaut", on: "web activé", off: "web désactivé" }[a.webSearch] ?? "",
       Array.isArray(a.mcpServerIds) ? `${a.mcpServerIds.length} serveur(s) MCP` : "tous les serveurs MCP",
-    ].join(" · ");
+      a.localOnly ? "🔒 local uniquement" : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
   }
 
   async function assistantForm(a, isNew, close, cfg) {
@@ -1780,6 +1863,9 @@ export async function init() {
     const colBoxes = collections.map((c) => ({ c, ...check(`${c.name} (${c.docCount} doc.)`, Array.isArray(a.ragCollectionIds) && a.ragCollectionIds.includes(c.id)) }));
     const web = el("select", {}, el("option", { value: "inherit", text: "Comme les réglages généraux" }), el("option", { value: "on", text: "Activée" }), el("option", { value: "off", text: "Désactivée" }));
     web.value = a.webSearch ?? "inherit";
+    const localOnly = check("Confidentiel — local uniquement : fournisseur, outils et embeddings sur cet ordinateur ou le réseau privé ; recherche web coupée", !!a.localOnly);
+    const hasLocal = cfg.providers.some((p) => isLocalUrl(p.baseUrl));
+    const localHint = el("p", { class: "hint" }, hasLocal ? "Choisissez de préférence un fournisseur local ci-dessus." : "⚠️ Aucun fournisseur local configuré (ex. Ollama : http://localhost:11434/v1) : l'envoi sera bloqué tant que vous n'en ajoutez pas un.");
     const mcpAll = check("Tous les serveurs MCP activés", !Array.isArray(a.mcpServerIds));
     const mcpBoxes = cfg.mcpServers.map((m) => ({ m, ...check(m.name || m.url, Array.isArray(a.mcpServerIds) && a.mcpServerIds.includes(m.id)) }));
     const sync = () => {
@@ -1801,7 +1887,9 @@ export async function init() {
         ragCollectionIds: colInherit.input.checked ? null : colBoxes.filter((b) => b.input.checked).map((b) => b.c.id),
         webSearch: web.value,
         mcpServerIds: mcpAll.input.checked ? null : mcpBoxes.filter((b) => b.input.checked).map((b) => b.m.id),
+        localOnly: localOnly.input.checked,
       };
+      if (item.localOnly && item.providerId && !isLocalUrl(cfg.providers.find((p) => p.id === item.providerId)?.baseUrl)) return msg.set("Assistant confidentiel : choisissez un fournisseur local, ou « fournisseur courant ».", "error");
       const list = (await store.loadConfig()).settings.assistants ?? [];
       await store.saveSettings({ assistants: isNew ? [...list, item] : list.map((x) => (x.id === a.id ? item : x)) });
       setNotice(`Assistant « ${item.name} » enregistré.`);
@@ -1819,6 +1907,7 @@ export async function init() {
         field("Fournisseur", prov),
         field("Modèle", model),
         field("Recherche web", web),
+        el("div", { class: "span2" }, localOnly.row, localHint),
         el("fieldset", { class: "span2" }, el("legend", {}, "Collections documentaires"), colInherit.row, ...(collections.length ? colBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucune collection (onglet RAG).")])),
         el("fieldset", { class: "span2" }, el("legend", {}, "Serveurs MCP"), mcpAll.row, ...(cfg.mcpServers.length ? mcpBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucun serveur MCP.")]))
       ),
@@ -1850,6 +1939,22 @@ export async function init() {
       )
     );
     const rows = s.byModel.map((m) => el("tr", {}, el("td", {}, m.key), el("td", { class: "num" }, String(m.n)), el("td", { class: "num" }, formatWh(m.wh)), el("td", { class: "num" }, formatG(m.g))));
+    // Budget mensuel et suggestion de modèle plus léger (feature 029)
+    const cfg = await store.loadConfig();
+    const budget = el("input", { type: "number", min: 0, step: 1, value: String(cfg.settings.energyBudgetWh ?? 0), "aria-label": "Budget mensuel en wattheures" });
+    const budgetMsg = flashBox();
+    budget.addEventListener("change", async () => {
+      const v = Math.max(0, Math.round(Number(budget.value) || 0));
+      await store.saveSettings({ energyBudgetWh: v });
+      budgetMsg.set(v ? `Budget enregistré : ${formatWh(v)} par mois.` : "Aucun budget.", "ok");
+      rerender();
+    });
+    const b = cfg.settings.energyBudgetWh;
+    const ratio = b > 0 ? s.month.wh / b : 0;
+    const gauge = b > 0 ? el("div", { class: `gauge${ratio >= 1 ? " over" : ratio >= 0.8 ? " near" : ""}`, role: "meter", "aria-valuemin": "0", "aria-valuemax": String(b), "aria-valuenow": String(Math.round(s.month.wh * 1000) / 1000), "aria-label": "Consommation du mois par rapport au budget" }, el("div", { class: "gauge-fill", style: `width:${Math.min(100, Math.round(ratio * 100))}%` })) : null;
+    const suggest = check("Suggérer un modèle plus léger après une question simple (vous gardez le choix)", cfg.settings.energySuggest !== false);
+    suggest.input.addEventListener("change", () => store.saveSettings({ energySuggest: suggest.input.checked }));
+
     view.append(
       el("h2", {}, "Bilan énergie et CO₂"),
       el("p", { class: "lead" }, "Cumul des estimations affichées sous les réponses, calculé et conservé sur cet appareil uniquement (400 jours au plus). Supprimer une conversation ne modifie pas ce bilan."),
@@ -1857,6 +1962,12 @@ export async function init() {
       s.total.n
         ? el("p", {}, `Au total, c'est comparable à : ${analogies(s.total.wh, s.total.g).slice(0, 3).join(" ; ")}.`)
         : el("p", { class: "muted" }, "Aucune estimation enregistrée pour l'instant."),
+      el("h3", {}, "Budget mensuel"),
+      field("Budget (Wh par mois, 0 = aucun)", budget, "Une notice s'affiche à 80 % puis à 100 % du budget, une seule fois par mois. Rien n'est jamais bloqué."),
+      gauge,
+      b > 0 ? el("p", { class: "hint" }, `Ce mois-ci : ${formatWh(s.month.wh)} sur ${formatWh(b)} (${Math.round(ratio * 100)} %).`) : null,
+      budgetMsg,
+      suggest.row,
       el("h3", {}, "30 derniers jours"),
       chart,
       el("h3", {}, "Par fournisseur et modèle"),

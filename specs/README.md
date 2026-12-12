@@ -25,6 +25,14 @@ Constitution : [`.specify/memory/constitution.md`](../.specify/memory/constituti
 | [019-sauvegarde-chiffree](019-sauvegarde-chiffree/spec.md) | Sauvegarde et restauration complètes chiffrées | Implémentée |
 | [020-bilan-energie](020-bilan-energie/spec.md) | Bilan énergie et CO₂ cumulé | Implémentée |
 | [021-accessibilite](021-accessibilite/spec.md) | Accessibilité : audit axe-core bloquant, clavier, lecteurs d'écran | Implémentée (vérification lecteur d'écran manuelle à faire) |
+| [022-termes-personnels-et-resultats-outils](022-termes-personnels-et-resultats-outils/spec.md) | Termes personnels à masquer, masquage des résultats d'outils et extraits | Implémentée |
+| [023-assistant-confidentiel](023-assistant-confidentiel/spec.md) | Assistant confidentiel : fournisseurs, outils et embeddings locaux uniquement | Implémentée |
+| [024-fichiers-joints](024-fichiers-joints/spec.md) | Fichiers joints à une question (📎 ou glisser-déposer) | Implémentée |
+| [025-modifier-et-relancer](025-modifier-et-relancer/spec.md) | Modifier une question et relancer, versions consultables | Implémentée |
+| [026-import-dossier-et-epub](026-import-dossier-et-epub/spec.md) | Import d'un dossier entier et des livres EPUB | Implémentée |
+| [027-source-precise](027-source-precise/spec.md) | Passage cité surligné dans son document, limitation à certains documents | Implémentée |
+| [028-oauth-mcp](028-oauth-mcp/spec.md) | Connexion OAuth aux serveurs MCP | Implémentée (essai avec un service réel à faire) |
+| [029-budget-energie](029-budget-energie/spec.md) | Budget énergie mensuel, suggestion d'un modèle plus léger | Implémentée |
 
 Ces specs sont rédigées après coup : elles décrivent le comportement vérifié par les tests. Les points marqués *non vérifié automatiquement* ou `[À CLARIFIER]` restent ouverts.
 Pour les prochaines évolutions, suivre la méthode décrite dans [`AGENTS.md`](../AGENTS.md) §4 (indépendante de l'outil) : `.specify/scripts/bash/create-new-feature.sh "Titre"`, puis spec → plan → tasks à partir des modèles de `.specify/templates/`. Les outils intégrant Spec Kit peuvent utiliser leurs commandes `speckit.*`, facultatives.
