@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.7.0...v1.8.0) (2026-12-12)
+
+
+### Features
+
+* Merge pull request [#20](https://github.com/mogador26/ai_chat_sidebar/issues/20) from mogador26/feat/v1.8 ([7a23ae8](https://github.com/mogador26/ai_chat_sidebar/commit/7a23ae80cc1658fc61f34a039edf35188e7ef3cb))
+* v1.8 — conservation, chiffrement au repos, export .odt/.docx, p… ([7a23ae8](https://github.com/mogador26/ai_chat_sidebar/commit/7a23ae80cc1658fc61f34a039edf35188e7ef3cb))
+* v1.8 — conservation, chiffrement au repos, export .odt/.docx, pages capturées à jour ([8e701db](https://github.com/mogador26/ai_chat_sidebar/commit/8e701db291b02d84344fcce16e66613a1e78569e))
+
 ## [1.7.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.6.0...v1.7.0) (2026-12-12)
 
 
