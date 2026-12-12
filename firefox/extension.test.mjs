@@ -253,3 +253,35 @@ test("Firefox (v1.7) : EPUB et tableur lus dans une page de l'extension, termes 
   // Sélecteur de dossier rendu (webkitdirectory pris en charge par Firefox)
   await s.waitFor(`return true;`);
 });
+
+test("Firefox (v1.8) : conversation et base documentaire chiffrées au repos, export .odt/.docx relu", async () => {
+  await extGoto("options/options.html#rag");
+  const r = await s.run(`
+    const store = await import("/lib/storage.js");
+    const ragdb = await import("/lib/ragdb.js");
+    const dw = await import("/lib/docwriter.js");
+    const dx = await import("/lib/docextract.js");
+    const c = store.newConversation({ title: "Dossier CONFIDENTIEL-FX" });
+    c.messages.push({ role: "user", content: "texte CONFIDENTIEL-FX" });
+    await store.saveConversation(c);
+    const col = await ragdb.createCollection("Chiffrée FX");
+    await ragdb.addDocument(col.id, { name: "secret-FX.txt", text: "extrait CONFIDENTIEL-FX ".repeat(30) });
+    const all = JSON.stringify(await browser.storage.local.get(null));
+    const db = await new Promise((res) => (indexedDB.open("ai-chat-rag").onsuccess = (e) => res(e.target.result)));
+    const chunks = await new Promise((res) => (db.transaction("chunks").objectStore("chunks").getAll().onsuccess = (e) => res(e.target.result)));
+    db.close();
+    const idb = JSON.stringify(chunks.map((x) => ({ ...x, vec: null })));
+    const back = (await store.loadConversation(c.id)).messages[0].content;
+    const found = (await ragdb.search({ collectionIds: [col.id], query: "extrait" })).results.length;
+    const md = "## Titre\\n\\n- **un**\\n- deux\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |";
+    const odt = (await dx.extractDocument({ name: "x.odt", bytes: dw.toOdt({ title: "T", blocks: dw.parseMarkdown(md) }) })).text;
+    const docx = (await dx.extractDocument({ name: "x.docx", bytes: dw.toDocx({ title: "T", blocks: dw.parseMarkdown(md) }) })).text;
+    await store.deleteConversation(c.id);
+    await ragdb.deleteCollection(col.id);
+    return { plainLocal: all.includes("CONFIDENTIEL-FX"), plainIdb: idb.includes("CONFIDENTIEL-FX"), back, found, odt, docx };`);
+  assert.equal(r.plainLocal, false, "aucun texte en clair dans storage.local");
+  assert.equal(r.plainIdb, false, "aucun texte en clair dans IndexedDB");
+  assert.equal(r.back, "texte CONFIDENTIEL-FX");
+  assert.ok(r.found >= 1);
+  for (const t of [r.odt, r.docx]) assert.match(t, /Titre\nun\ndeux\na \| b\n1 \| 2/);
+});

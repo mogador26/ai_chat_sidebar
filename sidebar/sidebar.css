@@ -237,3 +237,10 @@ mark.hl { background: color-mix(in srgb, var(--accent, #2563eb) 25%, transparent
 
 /* Budget énergie et modèle plus léger (feature 029) */
 .energy-hint { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+
+/* Export en document (feature 032) */
+.export-menu { position: relative; display: inline-block; }
+.export-menu > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.export-menu > summary::-webkit-details-marker { display: none; }
+.export-items { position: absolute; right: 0; z-index: 20; display: grid; gap: 4px; padding: 6px; margin-top: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.15); white-space: nowrap; }
+.conv .export-menu > summary { padding: 2px 6px; }

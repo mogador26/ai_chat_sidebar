@@ -103,9 +103,12 @@ async function resetStore() {
   await store.saveSettings({ ...store.DEFAULT_SETTINGS });
 }
 
-async function boot({ llm, llm2, mcp, settings = {}, providers } = {}) {
+let lastApp = null;
+async function boot({ llm, llm2, mcp, settings = {}, providers, before } = {}) {
+  await lastApp?.flush?.(); // sauvegarde (chiffrée, donc asynchrone) du test précédent terminée avant de tout effacer
   installDom();
   await resetStore();
+  if (before) await before();
   if (llm) await store.saveProviders([store.newProvider({ id: "p1", name: "Mock", baseUrl: llm.url + "/v1", token: "tok", defaultModel: "m1", models: ["m1", "m2"] })]);
   if (providers) await store.saveProviders(providers);
   if (llm2) {
@@ -118,6 +121,7 @@ async function boot({ llm, llm2, mcp, settings = {}, providers } = {}) {
   if (mcp) await store.saveMcpServers([store.newMcpServer({ id: "s1", name: "Mock", url: mcp.url + "/mcp" })]);
   await store.saveSettings(settings);
   const app = await init();
+  lastApp = app;
   if (mcp) await app.state.toolsReady;
   return app;
 }
@@ -164,7 +168,7 @@ test("sidebar : chat en streaming en Markdown, sauvegarde, restauration à la r�
     assert.equal(llm.requests[0].model, "m1");
     assert.equal(llm.requests[0].messages.at(-1).content, "Salut <b>toi</b>");
 
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.deepEqual(saved.messages.map((m) => m.role), ["user", "assistant"]);
     assert.equal(saved.title, "Salut <b>toi</b>");
 
@@ -277,7 +281,7 @@ test("sidebar : bouton Arrêter pendant le streaming conserve le texte partiel ;
     await waitFor(() => !app.state.running, { label: "arrêt" });
     assert.equal(lastAssistantText(), "début");
     assert.ok(!$("#send").classList.contains("stop"));
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(saved.messages.at(-1).content, "début");
 
     submit(app, "outil");
@@ -609,7 +613,7 @@ test("sidebar : indicateur énergie / CO₂ sous la réponse, conservé dans l'h
     assert.match(details, /70 milliards de paramètres/);
     assert.match(details, /« France » \(≈ 45 g CO₂e\/kWh\)/); // serveur local -> France
     await waitFor(() => !app.state.running);
-    const conv = await store.loadConversation(app.state.conv.id);
+    const conv = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(conv.messages.at(-1).energy.tokens, 500);
 
     assert.match(details, /Méthode EcoLogits/);
@@ -760,7 +764,7 @@ test("sidebar : citations [n] cliquables (injection + recherche par le modèle),
     assert.equal(src1.querySelector("a").getAttribute("href"), "https://wiki.exemple.fr/moteur");
 
     // conservées dans la conversation et réaffichées
-    const conv = await store.loadConversation(app.state.conv.id);
+    const conv = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.deepEqual(conv.messages.at(-1).sources.map((x) => x.n), [1, 2]);
     await ragdb.deleteCollection(col.id);
   } finally {
@@ -832,7 +836,7 @@ test("sidebar : bouton « Page » — autorisation demandée dans le clic, puce,
     assert.equal($(".msg.user .bubble").firstChild.textContent, "Que dit cet article ?");
     assert.equal($(".msg.user .ctx-ref").getAttribute("href"), "https://exemple.org/a");
     assert.equal(app.ui.contextSlot.hidden, true, "contexte retiré après l'envoi");
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(saved.messages[0].display, "Que dit cet article ?");
     assert.equal(saved.messages[0].context.title, "Article test");
     assert.equal(saved.title, "Que dit cet article ?");
@@ -985,7 +989,7 @@ test("sidebar : données sensibles — bandeau avant envoi, marqueurs envoyés, 
     assert.match($(".msg.user .redacted-ref").textContent, /2 donnée\(s\) masquée\(s\)/);
     const marks = $$(".msg.assistant mark.unmasked").map((m) => m.textContent);
     assert.deepEqual(marks, ["jean@exemple.fr", "FR76 3000 6000 0112 3456 7890 189"]);
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(saved.redactions["[E-MAIL 1]"], "jean@exemple.fr");
 
     // Mode automatique : même marqueur pour la même valeur, sans question
@@ -1108,7 +1112,7 @@ test("sidebar : assistant choisi en un clic — prompt système, modèle, collec
     assert.match(llm.requests[1].messages[0].content, /^Tu es juriste\./);
     assert.equal(llm.requests[1].model, "m2");
     assert.ok(!(llm.requests[1].tools ?? []).some((t) => t.function.name.startsWith("Mock__")), "aucun outil du serveur MCP exclu");
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(saved.assistantId, "a1");
   } finally {
     await llm.close();
@@ -1141,7 +1145,7 @@ test("sidebar : longue conversation — compteur, résumé des anciens échanges
     assert.match(last.messages[1].content, /freins et de pneus/);
     assert.equal(last.messages.at(-1).content, "Et de la batterie ?");
     assert.ok(!last.messages.some((m) => m.content === "Parle-moi des freins."), "anciens messages remplacés par le résumé");
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(saved.messages.length, 6, "historique complet conservé");
     assert.ok(saved.summary.upTo > 0);
     assert.match($(".summary-note summary").textContent, /résumés pour le modèle/);
@@ -1298,7 +1302,7 @@ test("sidebar : modifier une question — relance depuis ce point, versions cons
     await waitFor(() => $$(".msg.user").length === 2, { label: "version 1" });
     assert.deepEqual($$(".msg.assistant .bubble").map((b) => b.textContent), ["Réponse 1", "Réponse 2"]);
     assert.equal($(".user-actions .versions").textContent, "1/2");
-    const saved = await store.loadConversation(app.state.conv.id);
+    const saved = (await app.flush(), await store.loadConversation(app.state.conv.id));
     assert.equal(saved.messages.length, 4);
     assert.equal(saved.branches[0].versions.length, 2);
 
@@ -1389,3 +1393,83 @@ test("sidebar : budget mensuel (alerte à 80 % puis 100 %, une fois) et suggesti
     await llm.close();
   }
 });
+
+// ---- Feature 030 : durée de conservation ------------------------------------------------------------------
+
+test("sidebar : à l'ouverture, les conversations plus anciennes que la durée de conservation sont supprimées (notice)", async () => {
+  const now = Date.now();
+  await boot({
+    settings: { retentionDays: 7 },
+    before: async () => {
+      await store.importConversation({ id: "c_ancienne", title: "Ancienne", createdAt: now - 10 * 86400000, updatedAt: now - 10 * 86400000, messages: [{ role: "user", content: "x" }] });
+      await store.importConversation({ id: "c_jeune", title: "Jeune", createdAt: now, updatedAt: now, messages: [{ role: "user", content: "y" }] });
+    },
+  });
+  await waitFor(() => [...document.querySelectorAll(".notice")].some((n) => /1 conversation\(s\) de plus de 7 jours supprimée/.test(n.textContent)), { label: "notice" });
+  assert.deepEqual((await store.listConversations()).map((c) => c.id), ["c_jeune"]);
+});
+
+// ---- Feature 032 : export en document --------------------------------------------------------------------
+
+test("sidebar : exporter une réponse et une conversation en .odt / .docx (fichiers relus par l'extracteur)", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "## Bilan\n\n- point **un**\n- point deux"));
+  const blobs = [];
+  const orig = URL.createObjectURL;
+  URL.createObjectURL = (b) => (blobs.push(b), "blob:test");
+  const { extractDocument } = await import("../lib/docextract.js");
+  try {
+    const app = await boot({ llm });
+    submit(app, "Fais le bilan");
+    await waitFor(() => !app.state.running && $(".msg.assistant .export-menu"), { label: "menu d'export" });
+    const items = $$(".msg.assistant .export-menu [role=menuitem]").map((b) => b.textContent);
+    assert.deepEqual(items, ["OpenDocument (.odt)", "Word (.docx)"]);
+    $$(".msg.assistant .export-menu [role=menuitem]")[1].click();
+    await waitFor(() => blobs.length === 1, { label: "docx" });
+    const docx = await extractDocument({ name: "r.docx", bytes: new Uint8Array(await blobs[0].arrayBuffer()) });
+    assert.match(docx.text, /Bilan\npoint un\npoint deux/);
+
+    app.openPanel("history");
+    await waitFor(() => $(".conv .export-menu"), { label: "menu historique" });
+    await new Promise((r) => setTimeout(r, 50));
+    [...$$(".conv .export-menu [role=menuitem]")].find((b) => b.textContent === "OpenDocument (.odt)").click();
+    await waitFor(() => blobs.length === 2, { label: "odt" });
+    const odt = await extractDocument({ name: "c.odt", bytes: new Uint8Array(await blobs[1].arrayBuffer()) });
+    assert.match(odt.text, /Vous\nFais le bilan\nAssistant \(m1\)\nBilan\npoint un/);
+  } finally {
+    URL.createObjectURL = orig;
+    await llm.close();
+  }
+});
+
+// ---- Feature 031 : chiffrement au repos ------------------------------------------------------------------
+
+test("sidebar : coffre verrouillé → historique « 🔒 verrouillé », dernière conversation rouverte au déverrouillage", { timeout: 60000 }, async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ok"));
+  try {
+    const app0 = await boot({ llm });
+    submit(app0, "Question confidentielle");
+    await waitFor(() => !app0.state.running && $(".msg.assistant"), { label: "réponse" });
+    await app0.flush();
+    await store.setMasterPassword("motdepasse-test");
+    await store.lockVault();
+    installDom();
+    const app = await init();
+    lastApp = app;
+    assert.equal(app.state.conv, null, "conversation illisible verrouillée");
+    app.openPanel("history");
+    await waitFor(() => /Conversations verrouillées/.test(ui_panel()), { label: "bandeau historique" });
+    assert.match($(".conv").textContent, /🔒 verrouillé/);
+    assert.ok($("input[type=search]").disabled);
+    $(".conv-open").click();
+    await waitFor(() => [...document.querySelectorAll(".notice")].some((n) => /Conversations verrouillées/.test(n.textContent)), { label: "ouverture refusée" });
+    const box = $(".notice.lock");
+    box.querySelector("input").value = "motdepasse-test";
+    box.querySelector("button").click();
+    await waitFor(() => app.state.conv && $(".msg.user"), { label: "conversation rouverte" });
+    assert.equal($(".msg.user .bubble").textContent, "Question confidentielle");
+  } finally {
+    await store.removeMasterPassword().catch(() => {});
+    await llm.close();
+  }
+});
+const ui_panel = () => document.querySelector("#panel, .panel, [aria-label=Historique]")?.textContent ?? document.body.textContent;

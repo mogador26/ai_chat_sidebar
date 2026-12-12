@@ -20,6 +20,7 @@ import { readFileText, READABLE_ACCEPT, selectFolderFiles } from "../lib/filerea
 import { ZONES, ENERGY_METHODS } from "../lib/energy.js";
 import { maskSecret } from "../lib/vault.js";
 import { webSearch, WEB_ENGINES, webOrigins } from "../lib/web.js";
+import { isRefreshable, checkPage, replacePage, changeLabel } from "../lib/pagerefresh.js";
 import { originPattern, isInsecureRemote, parseHeaderLines, headersToText, withTimeout } from "../lib/util.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -224,7 +225,8 @@ export async function init() {
       if (!pwd.value) return;
       msg.set("Vérification…", "ok");
       if (await store.unlockVault(pwd.value)) {
-        setNotice("Clés API déverrouillées pour cette session du navigateur.");
+        await store.migrateSecrets().catch(() => {}); // données au repos d'une version antérieure (feature 031)
+        setNotice("Clés API, conversations et base documentaire déverrouillées pour cette session du navigateur.");
         rerender();
       } else msg.set("Mot de passe incorrect.", "error");
     };
@@ -234,18 +236,18 @@ export async function init() {
     reset.addEventListener("click", async () => {
       if (!armed) {
         armed = true;
-        reset.textContent = "Confirmer : toutes les clés API seront effacées";
+        reset.textContent = "Confirmer : clés API, conversations et documents chiffrés seront effacés";
         return;
       }
       await store.resetVault();
-      setNotice("Clés API effacées. Ressaisissez-les dans chaque fournisseur, serveur MCP ou service RAG.", "warn");
+      setNotice("Clés API effacées, ainsi que les conversations et documents chiffrés par l'ancien mot de passe. Ressaisissez les clés dans chaque fournisseur, serveur MCP ou service RAG.", "warn");
       rerender();
     });
     return el(
       "div",
       { class: "card lock-banner" },
       el("strong", {}, "🔒 Clés API verrouillées"),
-      el("p", { class: "hint" }, "Elles sont protégées par votre mot de passe principal. Saisissez-le pour les utiliser et les modifier (une fois par session du navigateur)."),
+      el("p", { class: "hint" }, "Elles sont protégées par votre mot de passe principal, comme vos conversations et votre base documentaire. Saisissez-le pour les utiliser et les modifier (une fois par session du navigateur)."),
       el("div", { class: "row" }, pwd, el("button", { class: "btn primary", type: "button", onclick: go }, "Déverrouiller"), reset),
       msg
     );
@@ -1023,23 +1025,119 @@ export async function init() {
       },
     };
     const docsBody = el("tbody");
+    // Pages capturées à jour (feature 033) : état de la dernière vérification, par document
+    const checks = new Map();
+    let lastDocs = [];
+    const pageStatus = el("p", { class: "hint", role: "status" });
+    const updateChanged = el("button", { class: "btn small", type: "button", hidden: true }, "Mettre à jour les pages modifiées");
+    const checkAll = el("button", { class: "btn small", type: "button", hidden: true }, "Vérifier les pages capturées");
+    const fmtDate = (t) => new Date(t).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+    // Accès aux sites demandé dans le geste de l'utilisateur (avant tout await)
+    const askSites = (docs) => {
+      const origins = [...new Set(docs.map((d) => originPattern(d.url)))];
+      return origins.length && api?.permissions?.request ? Promise.resolve(api.permissions.request({ origins })).catch(() => false) : Promise.resolve(true);
+    };
+    const embedderOf = async () => {
+      if (!col.embedding) return null;
+      const e = await services.getEmbedder(col.embedding);
+      if (!e) throw new Error("le fournisseur d'embeddings de cette collection est introuvable.");
+      return (t) => e(t);
+    };
+    const replaceAll = async (items) => {
+      const settings = (await store.loadConfig()).settings;
+      const embedder = await embedderOf();
+      let n = 0;
+      for (const { doc, page } of items) {
+        await replacePage(col.id, doc, page, { chunkSize: settings.ragChunkSize, overlap: settings.ragChunkOverlap, embedder });
+        checks.delete(doc.id);
+        n++;
+      }
+      return n;
+    };
+    const statusText = (c) =>
+      !c ? "" : c.status === "busy" ? "vérification…" : c.status === "same" ? "inchangée" : c.status === "changed" ? `modifiée — ${changeLabel(c.similarity)}` : `inaccessible — ${c.error}. Pour une page réservée aux personnes connectées, recapturez-la par le clic droit depuis la page.`;
+    const refreshOne = async (d, granted) => {
+      if (!(await granted)) return (pageStatus.textContent = `Accès à ${new URL(d.url).hostname} refusé : mise à jour impossible.`);
+      checks.set(d.id, { status: "busy" });
+      paintDocs();
+      const c = await checkPage(d);
+      try {
+        if (c.status === "changed") {
+          await replaceAll([{ doc: d, page: c.page }]);
+          pageStatus.textContent = `« ${d.name} » mise à jour (${changeLabel(c.similarity)}).`;
+          return rerender();
+        }
+        checks.set(d.id, c);
+        pageStatus.textContent = c.status === "same" ? `« ${d.name} » : inchangée, rien à mettre à jour.` : `« ${d.name} » : ${statusText(c)}`;
+      } catch (e) {
+        checks.set(d.id, { status: "error", error: e.message || String(e) });
+      }
+      paintDocs();
+    };
     const paintDocs = async () => {
-      const docs = await ragdb.listDocuments(col.id);
+      let docs;
+      try {
+        docs = await ragdb.listDocuments(col.id);
+      } catch {
+        clear(docsBody).append(el("tr", {}, el("td", { colspan: 4, class: "muted" }, "🔒 verrouillé — déverrouillez avec votre mot de passe principal (bandeau en haut de la page) pour voir les documents.")));
+        checkAll.hidden = true;
+        return [];
+      }
+      lastDocs = docs;
       clear(docsBody);
       if (!docs.length) docsBody.append(el("tr", {}, el("td", { colspan: 4, class: "muted" }, "Aucun document.")));
       for (const d of docs) {
+        const page = isRefreshable(d);
+        const c = checks.get(d.id);
         docsBody.append(
           el(
             "tr",
-            {},
-            el("td", {}, d.name),
+            { dataset: { doc: d.id } },
+            el("td", {}, d.name, page ? el("div", { class: "url" }, d.url) : null, c ? el("div", { class: `page-check ${c.status}` }, statusText(c)) : null),
             el("td", {}, `${d.chunkCount} extraits`),
-            el("td", {}, new Date(d.addedAt).toLocaleDateString("fr-FR")),
-            el("td", {}, el("button", { class: "btn small danger", type: "button", onclick: async () => (await ragdb.deleteDocument(d.id), rerender()) }, "Supprimer"))
+            el("td", {}, page ? `capturée le ${fmtDate(d.addedAt)}` : new Date(d.addedAt).toLocaleDateString("fr-FR")),
+            el(
+              "td",
+              {},
+              page ? el("button", { class: "btn small", type: "button", title: `Relire « ${d.name} » à son adresse et remplacer la version enregistrée`, disabled: c?.status === "busy", onclick: () => refreshOne(d, askSites([d])) }, "Mettre à jour") : null,
+              el("button", { class: "btn small danger", type: "button", onclick: async () => (await ragdb.deleteDocument(d.id), rerender()) }, "Supprimer")
+            )
           )
         );
       }
+      checkAll.hidden = !docs.some(isRefreshable);
+      updateChanged.hidden = ![...checks.values()].some((c) => c.status === "changed");
+      return docs;
     };
+    checkAll.addEventListener("click", () => {
+      const run = async (docs, granted) => {
+        if (!(await granted)) return (pageStatus.textContent = "Accès aux sites refusé : vérification impossible.");
+        checkAll.disabled = true;
+        for (const d of docs) checks.set(d.id, { status: "busy" });
+        await paintDocs();
+        for (const d of docs) checks.set(d.id, { ...(await checkPage(d)), doc: d });
+        const all = [...checks.values()];
+        const count = (s) => all.filter((c) => c.status === s).length;
+        pageStatus.textContent = `${docs.length} page(s) vérifiée(s) : ${count("same")} inchangée(s), ${count("changed")} modifiée(s), ${count("error")} inaccessible(s).`;
+        checkAll.disabled = false;
+        paintDocs();
+      };
+      // Liste lue en mémoire (dernier affichage) pour demander l'accès sans attendre
+      const docs = lastDocs.filter(isRefreshable);
+      run(docs, askSites(docs));
+    });
+    updateChanged.addEventListener("click", async () => {
+      const items = [...checks.values()].filter((c) => c.status === "changed").map((c) => ({ doc: c.doc, page: c.page }));
+      updateChanged.disabled = true;
+      try {
+        const n = await replaceAll(items);
+        pageStatus.textContent = `${n} page(s) mise(s) à jour.`;
+      } catch (e) {
+        pageStatus.textContent = `Mise à jour interrompue : ${e.message || e}`;
+      }
+      updateChanged.disabled = false;
+      rerender();
+    });
     paintDocs();
 
     const busy = { v: false };
@@ -1085,7 +1183,9 @@ export async function init() {
       "div",
       { class: "form", dataset: { form: "documents" } },
       el("h3", {}, `Documents de « ${col.name} »`),
-      el("table", { class: "docs" }, el("thead", {}, el("tr", {}, el("th", {}, "Document"), el("th", {}, "Taille"), el("th", {}, "Ajouté"), el("th", {}))), docsBody),
+      el("table", { class: "docs" }, el("thead", {}, el("tr", {}, el("th", {}, "Document"), el("th", {}, "Taille"), el("th", {}, "Ajouté"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))), docsBody),
+      el("div", { class: "row" }, checkAll, updateChanged),
+      pageStatus,
       el(
         "div",
         { class: "import" },
@@ -1560,7 +1660,7 @@ export async function init() {
       vaultMsg.set("Chiffrement des clés…", "ok");
       try {
         await store.setMasterPassword(pw1.value);
-        setNotice("Mot de passe principal enregistré : vos clés API sont chiffrées avec lui. Il vous sera demandé à chaque nouvelle session du navigateur ; s'il est perdu, les clés devront être ressaisies.");
+        setNotice("Mot de passe principal enregistré : vos clés API, conversations et documents sont chiffrés avec lui. Il vous sera demandé à chaque nouvelle session du navigateur ; s'il est perdu, les clés devront être ressaisies.");
         rerender();
       } catch (e) {
         vaultMsg.set(e.message || String(e), "error");
@@ -1603,11 +1703,44 @@ export async function init() {
         : el(
             "div",
             {},
-            el("p", {}, "🔐 Clés chiffrées (AES-256-GCM) avec une clé propre à ce navigateur, non exportable. Elles n'apparaissent jamais en clair dans le stockage ni dans les exports."),
+            el("p", {}, "🔐 Clés API, conversations, termes à masquer et base documentaire chiffrés (AES-256-GCM) avec une clé propre à ce navigateur, non exportable. Ils n'apparaissent jamais en clair dans le stockage."),
             el("p", { class: "hint" }, "Pour une protection même en cas de copie de votre profil Firefox, ajoutez un mot de passe principal : il sera demandé à chaque nouvelle session du navigateur."),
             el("div", { class: "grid" }, field("Mot de passe principal", pw1), field("Confirmation", pw2)),
             el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: setPw }, "Protéger par mot de passe"))
           );
+
+    // ---- Durée de conservation (feature 030) ----
+    const retention = el(
+      "select",
+      { "aria-label": "Durée de conservation des conversations" },
+      ...[
+        [0, "Illimitée"],
+        [7, "7 jours"],
+        [30, "30 jours"],
+        [90, "90 jours"],
+        [180, "180 jours"],
+        [365, "1 an"],
+      ].map(([v, t]) => el("option", { value: String(v), text: t }))
+    );
+    retention.value = String(s.retentionDays ?? 0);
+    const retentionInfo = el("p", { class: "hint", role: "status" });
+    const applyRetention = el("button", { class: "btn small", type: "button", hidden: true }, "Appliquer maintenant");
+    const paintRetention = async () => {
+      const days = Number(retention.value);
+      const n = await store.countExpiredConversations(days);
+      retentionInfo.textContent = days ? (n ? `${n} conversation(s) de plus de ${days} jours seront supprimées.` : `Aucune conversation de plus de ${days} jours.`) : "Les conversations sont conservées jusqu'à leur suppression manuelle.";
+      applyRetention.hidden = !n;
+    };
+    retention.addEventListener("change", async () => {
+      await store.saveSettings({ retentionDays: Number(retention.value) });
+      paintRetention();
+    });
+    applyRetention.addEventListener("click", async () => {
+      const n = await store.purgeOldConversations(Number(retention.value));
+      setNotice(`${n} conversation(s) supprimée(s).`);
+      paintRetention();
+    });
+    paintRetention();
 
     // ---- Longues conversations (feature 017) ----
     const compactOn = check("Résumer automatiquement les anciens échanges à l'approche de la limite (80 %)", s.autoCompact !== false);
@@ -1682,6 +1815,13 @@ export async function init() {
       msg,
       el("h3", {}, "Comportement du modèle"),
       el("div", { class: "grid" }, field("Prompt système", sys, "Instructions envoyées au début de chaque conversation.", "span2"), numberField("Température", "temperature", { min: 0, max: 2, step: 0.1, nullable: true, hint: "Vide = valeur par défaut du serveur. Certains modèles de raisonnement refusent ce paramètre." }), numberField("Longueur max. de réponse (API Anthropic)", "maxTokens", { min: 256, max: 128000, step: 256, hint: "Paramètre obligatoire pour Anthropic ; ignoré pour les API compatibles OpenAI." })),
+      el("h3", {}, "Conservation des conversations"),
+      el(
+        "div",
+        { class: "grid" },
+        field("Supprimer automatiquement les conversations non modifiées depuis", retention, "Suppression définitive, à l'ouverture du chat ou des paramètres. La conversation ouverte n'est jamais supprimée pendant son utilisation. Le bilan énergie n'est pas concerné."),
+        el("div", {}, retentionInfo, applyRetention)
+      ),
       el("h3", {}, "Longues conversations"),
       el(
         "div",

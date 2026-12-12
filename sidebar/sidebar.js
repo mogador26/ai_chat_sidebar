@@ -14,6 +14,7 @@ import { estimateTokens, conversationTokens, contextWindow, planCompaction, buil
 import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings } from "../lib/assistants.js";
 import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
 import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider, compileTerms } from "../lib/redact.js";
+import { DOC_TYPES, conversationBlocks, answerBlocks } from "../lib/docwriter.js";
 import { highlightParts, mergeChunks } from "../lib/sourceview.js";
 import { editAt, switchVersion, versionInfo, rebuildContent } from "../lib/branches.js";
 import { readFileText, READABLE_ACCEPT, isReadable } from "../lib/fileread.js";
@@ -610,11 +611,41 @@ export async function init() {
         paint();
         actions.append(
           el("button", { class: "btn small", type: "button", title: "Copier la réponse", onclick: () => copyText(view.text) }, icon("copy", 13), "Copier"),
-          el("button", { class: "btn small mail-btn", type: "button", title: "Envoyer cette réponse par e-mail", onclick: () => toggleMailForm(view, msg) }, icon("mail", 13), "E-mail")
+          el("button", { class: "btn small mail-btn", type: "button", title: "Envoyer cette réponse par e-mail", onclick: () => toggleMailForm(view, msg) }, icon("mail", 13), "E-mail"),
+          exportMenu(() => {
+            const m = msg ?? { content: view.text };
+            return { title: `Réponse — ${state.conv?.title ?? "conversation"}`, blocks: answerBlocks(m), name: state.conv ?? { title: "reponse" } };
+          }, "cette réponse")
         );
       },
     };
     return view;
+  }
+
+  // ---- Export en document (feature 032) ----------------------------------------------------------------
+
+  /** Menu « Exporter » : OpenDocument, Word (et Markdown pour une conversation entière). */
+  function exportMenu(getDoc, what, markdown = null) {
+    const item = (label, fn) => el("button", { class: "btn small", type: "button", role: "menuitem", title: `Exporter ${what} en ${label}`, onclick: fn }, label);
+    const menu = el("details", { class: "export-menu" }, el("summary", { class: "btn small", title: `Exporter ${what}`, "aria-label": `Exporter ${what}` }, icon("download", 13), "Exporter"));
+    const list = el("div", { class: "export-items", role: "menu" });
+    if (markdown) list.append(item("Markdown", markdown));
+    for (const [ext, t] of Object.entries(DOC_TYPES))
+      list.append(
+        item(t.label, () => {
+          const d = getDoc();
+          const bytes = t.make({ title: d.title, blocks: d.blocks });
+          const url = URL.createObjectURL(new Blob([bytes], { type: t.mime }));
+          const a = el("a", { href: url, download: fileName(d.name, ext) });
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+          menu.open = false;
+        })
+      );
+    menu.append(list);
+    return menu;
   }
 
   // ---- Envoi par e-mail (messagerie de l'utilisateur, lien mailto:) ------------------------------------
@@ -1456,10 +1487,23 @@ export async function init() {
     ui.input.focus();
   }
 
+  /** Dernière conversation ouverte, ou null (absente, illisible ou coffre verrouillé). */
+  async function loadLastConversation() {
+    const id = await store.getLastConversationId();
+    return id ? store.loadConversation(id).catch(() => null) : null;
+  }
+
+  const LOCKED_HISTORY = "🔒 Conversations verrouillées : déverrouillez avec votre mot de passe principal (en haut de la barre latérale) pour les lire et les rechercher.";
+
   async function openConversation(id) {
     if (state.running) return setStatus("Arrêtez d'abord la génération en cours.");
-    const c = await store.loadConversation(id);
-    if (!c) return;
+    let c;
+    try {
+      c = await store.loadConversation(id);
+    } catch {
+      return notice(LOCKED_HISTORY, "warn");
+    }
+    if (!c) return notice("Conversation illisible (chiffrée avec une clé qui n'existe plus).", "warn");
     state.conv = c;
     await store.setLastConversationId(c.id);
     // La conversation retient son assistant (feature 016)
@@ -1524,7 +1568,13 @@ export async function init() {
 
   async function buildDocument(frag) {
     const src = state.docSource;
-    const data = src?.docId ? await ragdb.documentChunks(src.docId) : null;
+    let data = null;
+    try {
+      data = src?.docId ? await ragdb.documentChunks(src.docId) : null;
+    } catch {
+      frag.append(panelHead(src?.docName ?? "Document"));
+      return frag.append(el("p", { class: "muted" }, "🔒 Base documentaire verrouillée : déverrouillez avec votre mot de passe principal pour afficher la source."));
+    }
     frag.append(panelHead(data ? data.doc.name : "Document"));
     if (!data) return frag.append(el("p", { class: "muted" }, "Ce document n'est plus dans la base documentaire (supprimé ou collection réindexée)."));
     const chunks = mergeChunks(data.chunks);
@@ -1592,8 +1642,13 @@ export async function init() {
       "toggle",
       async () => {
         if (!box.open || box.dataset.loaded) return;
+        let docs;
+        try {
+          docs = await ragdb.listDocuments(c.id);
+        } catch {
+          return box.append(el("p", { class: "muted" }, "🔒 Base documentaire verrouillée : déverrouillez avec votre mot de passe principal."));
+        }
         box.dataset.loaded = "1";
-        const docs = await ragdb.listDocuments(c.id);
         for (const d of docs)
           box.append(
             checkbox(d.name, (state.conv?.docFilter ?? []).includes(d.id), (on) => {
@@ -1617,7 +1672,11 @@ export async function init() {
     const index = await store.listConversations();
     // Contenu complet chargé une fois à l'ouverture du panneau, pour la recherche plein texte (feature 015)
     let full = null;
-    const loadAll = async () => (full ??= (await Promise.all(index.map((c) => store.loadConversation(c.id)))).filter(Boolean));
+    const locked = index.some((c) => c.locked);
+    const loadAll = async () => {
+      if (locked) return []; // contenu chiffré illisible sans le mot de passe principal (feature 031)
+      return (full ??= (await Promise.all(index.map((c) => store.loadConversation(c.id).catch(() => null)))).filter(Boolean));
+    };
     const search = el("input", { type: "search", placeholder: "Rechercher dans les conversations…", "aria-label": "Rechercher dans les conversations (titres et messages)" });
     const count = el("p", { class: "sr", role: "status" });
     const list = el("div", { class: "conv-list" });
@@ -1636,10 +1695,20 @@ export async function init() {
       icon("download", 14),
       " Exporter tout (JSON)"
     );
+    // Export .odt / .docx d'une conversation (feature 032) : contenu chargé à l'ouverture du panneau
+    const convExportMenu = (c) =>
+      exportMenu(
+        () => {
+          const conv = (full ?? []).find((x) => x.id === c.id) ?? { ...c, messages: [] };
+          return { title: conv.title || "Conversation", blocks: conversationBlocks(conv), name: conv };
+        },
+        `« ${c.title || "Sans titre"} »`
+      );
     const exportOne = async (id) => {
       const c = await store.loadConversation(id);
       if (c) download(document, fileName(c, "md"), toMarkdown(c), "text/markdown");
     };
+    loadAll(); // pour les exports en document (lecture locale)
     let seq = 0;
     const paint = async () => {
       const q = search.value.trim();
@@ -1662,6 +1731,7 @@ export async function init() {
               el("span", { class: "conv-date" }, new Date(c.updatedAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }))
             ),
             el("button", { class: "iconbtn", type: "button", title: "Exporter en Markdown", "aria-label": `Exporter « ${c.title || "Sans titre"} » en Markdown`, onclick: () => exportOne(c.id) }, icon("download", 14)),
+            convExportMenu(c),
             el(
               "button",
               {
@@ -1704,7 +1774,8 @@ export async function init() {
       timer = setTimeout(paint, 150);
     });
     await paint();
-    frag.append(panelHead("Historique"), search, count, list, el("div", { class: "section row" }, exportAllBtn, clearBtn));
+    frag.append(panelHead("Historique"), ...(locked ? [el("p", { class: "notice warn", role: "status" }, LOCKED_HISTORY)] : []), search, count, list, el("div", { class: "section row" }, exportAllBtn, clearBtn));
+    if (locked) for (const n of [search, exportAllBtn]) n.disabled = true;
   }
 
   const checkbox = (label, checked, onChange, hint) =>
@@ -1748,8 +1819,17 @@ export async function init() {
       if (!pwd.value) return;
       status.textContent = "Vérification…";
       if (await store.unlockVault(pwd.value)) {
+        await store.migrateSecrets().catch(() => {}); // données au repos d'une version antérieure (feature 031)
         state.cfg = await store.loadConfig();
         renderLock();
+        if (!state.conv && !state.running) {
+          // Dernière conversation, illisible tant que le coffre était verrouillé
+          const last = await loadLastConversation();
+          if (last) {
+            state.conv = last;
+            renderConversation();
+          }
+        }
         renderSelectors();
         scheduleRefresh();
         setStatus("Clés API déverrouillées.");
@@ -1768,7 +1848,7 @@ export async function init() {
       el(
         "div",
         { class: "notice warn lock", role: "alert" },
-        el("div", {}, "🔒 Clés API verrouillées : saisissez votre mot de passe principal."),
+        el("div", {}, "🔒 Clés API verrouillées : saisissez votre mot de passe principal (il protège aussi vos conversations et votre base documentaire)."),
         el("div", { class: "lock-row" }, pwd, el("button", { class: "btn small primary", type: "button", onclick: go }, "Déverrouiller")),
         status
       )
@@ -2134,8 +2214,9 @@ export async function init() {
   updateWebBtn();
   renderSelectors();
   renderAssistants();
-  const lastId = await store.getLastConversationId();
-  const last = lastId ? await store.loadConversation(lastId) : null;
+  // Durée de conservation (feature 030) : conversations trop anciennes supprimées à l'ouverture
+  const purged = await store.purgeOldConversations(state.cfg.settings.retentionDays ?? 0).catch(() => 0);
+  const last = await loadLastConversation();
   if (last) {
     state.conv = last;
     renderConversation();
@@ -2143,6 +2224,7 @@ export async function init() {
   } else {
     renderWelcome();
   }
+  if (purged) notice(`${purged} conversation(s) de plus de ${state.cfg.settings.retentionDays} jours supprimée(s) (durée de conservation, Paramètres → Général).`);
   refreshModelsIfNeeded(currentProvider());
   refreshTools();
 
@@ -2152,7 +2234,7 @@ export async function init() {
   });
   await consumePending().catch(() => {});
 
-  return { state, ui, services, send, stop, newChat, openPanel, refreshTools, handlePending, capture, setPageContext };
+  return { state, ui, services, send, stop, newChat, openPanel, refreshTools, handlePending, capture, setPageContext, flush: () => saving };
 }
 
 if (!globalThis.__AICHAT_NO_AUTOINIT__) init();

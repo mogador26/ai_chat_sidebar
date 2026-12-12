@@ -27,6 +27,8 @@ lib/redact.js · history.js · assistants.js · context.js · energylog.js · ba
                                  masquage, historique, prompts/assistants, longues conversations, bilan énergie, sauvegarde
 lib/fileread.js · branches.js · sourceview.js · oauth.js
                                  lecture de fichiers (import, dossier, pièces jointes), versions, source précise, OAuth MCP
+lib/docwriter.js · pagerefresh.js
+                                 export .odt / .docx sans bibliothèque (ZIP + XML), pages capturées à jour
 vendor/pdfjs/                    pdf.js, copie conforme épinglée (ne pas modifier : npm run vendor:pdfjs)
 tests/                           tests node:test (+ fixtures/)
 e2e/                             tests de bout en bout Playwright (*.spec.mjs, serveur simulé, shim d'API)
@@ -155,6 +157,12 @@ Fonctions v1.7 :
 - [ ] Serveur MCP protégé par OAuth réel (ex. un serveur de démonstration du fournisseur) : « Se connecter » ouvre la fenêtre du service, retour automatique, outils listés ; « Se déconnecter » efface les jetons.
 - [ ] Assistant confidentiel avec Ollama local : badge « 🔒 Local » ; avec un fournisseur distant : envoi bloqué.
 
+Fonctions v1.8 :
+- [ ] « Exporter » → Word (.docx) sous une réponse : le fichier s'ouvre dans Microsoft Word sans message de réparation (titres, listes, tableau, lien) ; idem .odt dans LibreOffice.
+- [ ] Mot de passe principal défini, Firefox redémarré : l'historique affiche « 🔒 verrouillé » ; après déverrouillage, la dernière conversation réapparaît.
+- [ ] Paramètres → RAG → documents : « Vérifier les pages capturées » affiche l'invite d'accès aux sites ; une page modifiée est signalée puis mise à jour.
+- [ ] Durée de conservation à 7 jours : une conversation plus ancienne disparaît à la réouverture de la barre latérale (message affiché).
+
 Accessibilité (lecteur d'écran NVDA sous Windows ou Orca sous Linux) :
 - [ ] Tab parcourt l'en-tête, la conversation et la saisie dans l'ordre ; chaque bouton a un nom prononcé.
 - [ ] `/` dans la saisie : la liste des commandes est annoncée, ↑ ↓ annoncent l'option active, Entrée insère.
@@ -172,5 +180,6 @@ Reporter le résultat dans le `tasks.md` de la feature (« vérifié manuellemen
 
 - Les tests e2e Playwright exécutent les pages de l'extension **hors du mécanisme d'extensions** (API `browser.*` simulée) ; `npm run test:firefox` installe la vraie extension mais ne pilote ni la barre latérale, ni le menu du clic droit, ni l'affichage des invites : voir la vérification manuelle ci-dessus. Signature et Android restent manuels.
 - WebDriver et les pages `moz-extension://` : depuis Firefox 138, geckodriver doit être lancé avec `--allow-system-access` (fait par `firefox/webdriver.mjs`), et la navigation vers ces pages se fait depuis une page de l'extension (pas de `goto` direct).
+- Chiffrement au repos (feature 031) : `saveConversation` est asynchrone (chiffrement) ; dans les tests de la barre latérale, attendre `app.flush()` avant de relire le stockage. Les champs chiffrés de la base documentaire le sont **hors** des transactions IndexedDB (une attente non-IndexedDB dans une transaction la termine).
 - `scripting.executeScript({ files })` : chemins **absolus** (`/content/extract.js`) — Firefox résout un chemin relatif par rapport à la page appelante.
 - L'identifiant `browser_specific_settings.gecko.id` du projet est `hds-support@proton.me` (l'exemple `ai-chat-sidebar@example.com`, déjà pris sur addons.mozilla.org, est refusé par la CI). La variable de dépôt `AMO_ADDON_ID` est prioritaire si elle existe. Ne jamais changer un identifiant après une première signature ; les tests Firefox lisent l'identifiant dans le manifeste.

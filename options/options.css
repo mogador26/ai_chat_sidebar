@@ -78,3 +78,12 @@ td.num { text-align: right; white-space: nowrap; }
 .gauge-fill { height: 100%; background: var(--ok, #16a34a); }
 .gauge.near .gauge-fill { background: var(--warn, #b45309); }
 .gauge.over .gauge-fill { background: var(--error, #b91c1c); }
+
+/* Pages capturées à jour (feature 033) */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+table.docs .url { font-size: 0.85em; color: var(--muted); word-break: break-all; }
+.page-check { font-size: 0.85em; margin-top: 2px; }
+.page-check.same { color: var(--ok, #1a7f37); }
+.page-check.changed { color: var(--warn, #9a6700); font-weight: 600; }
+.page-check.error { color: var(--danger, #b42318); }
+table.docs td:last-child { white-space: nowrap; }
