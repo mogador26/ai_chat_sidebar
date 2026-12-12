@@ -745,6 +745,12 @@ test("options : onglet Énergie — totaux, tableau par modèle, export CSV, rem
   assert.match(stats[3], /4 réponse\(s\) · 1\s000 tokens/);
   assert.deepEqual($$("table.docs tbody tr").map((r) => r.firstChild.textContent), ["Mock · m1", "Autre · m2"]);
   assert.equal($$(".bars .bar").length, 30);
+  // Budget mensuel (feature 029)
+  const budget = $("input[aria-label='Budget mensuel en wattheures']");
+  set(budget, "2.5");
+  await waitFor(async () => (await store.loadConfig()).settings.energyBudgetWh === 3, { label: "budget enregistré (arrondi)" });
+  await waitFor(() => $(".gauge[role=meter]"), { label: "jauge" });
+  assert.match(document.body.textContent, /Ce mois-ci : 2 Wh sur 3 Wh \(67 %\)/);
   byText("button", "Exporter en CSV").click();
   assert.match(await blobs[0].text(), /^jour;fournisseur et modèle/);
   const resetBtn = byText("button", "Remettre à zéro");
@@ -812,4 +818,60 @@ test("options : sauvegarde chiffrée complète puis restauration sur une base vi
   assert.match(hits.results[0].text, /20 000 km/);
   assert.equal((await store.loadEnergyLog()).days["2026-12-11"]["Albert · m1"].n, 2);
   globalThis.URL.createObjectURL = () => "blob:test";
+});
+
+// ---- Feature 026 : import d'un dossier et EPUB --------------------------------------------------------------
+
+test("options : import d'un dossier (sous-dossiers, chemins relatifs, fichiers ignorés comptés) dont un EPUB", async () => {
+  await boot("#rag");
+  set($("input[placeholder^='Nom de la nouvelle collection']"), "Bibliothèque");
+  byText("button", "Créer").click();
+  await waitFor(() => $("[data-form=documents] input[webkitdirectory]"), { label: "panneau documents" });
+  const col = (await ragdb.listCollections()).find((c) => c.name === "Bibliothèque");
+  const fx = fs.readFileSync(new URL("./fixtures/livre.epub", import.meta.url));
+  const file = (rel, content, bytes) => ({ name: rel.split("/").pop(), webkitRelativePath: rel, size: bytes ? bytes.length : content.length, text: async () => content, arrayBuffer: async () => (bytes ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) : new TextEncoder().encode(content).buffer) });
+  const input = $("[data-form=documents] input[webkitdirectory]");
+  Object.defineProperty(input, "files", {
+    configurable: true,
+    value: [file("biblio/notes/freins.md", "Plaquettes à changer."), file("biblio/livres/guide.epub", "", fx), file("biblio/.git/HEAD", "ref"), file("biblio/photo.jpg", "x")],
+  });
+  input.dispatchEvent(new dom.window.Event("change"));
+  await waitFor(async () => (await ragdb.listDocuments(col.id)).length === 2, { timeout: 10000, label: "import du dossier" });
+  assert.deepEqual((await ragdb.listDocuments(col.id)).map((d) => d.name).sort(), ["livres/guide.epub", "notes/freins.md"]);
+  await waitFor(() => /2 fichier\(s\) à importer, 2 ignoré\(s\)/.test(document.body.textContent), { label: "récapitulatif" });
+  const hits = await ragdb.search({ collectionIds: [col.id], query: "disque voilé vibrations" });
+  assert.equal(hits.results[0].docName, "livres/guide.epub");
+});
+
+// ---- Feature 028 : connexion OAuth aux serveurs MCP ---------------------------------------------------------
+
+test("options : serveur MCP protégé — « Se connecter » (accès demandé dans le clic, fenêtre de connexion), jetons enregistrés, déconnexion", async () => {
+  const { oauthWorld } = await import("./oauth-world.js");
+  const w = await oauthWorld();
+  const launched = [];
+  globalThis.browser.identity = {
+    getRedirectURL: () => "https://abc.extensions.allizom.org/",
+    launchWebAuthFlow: async ({ url, interactive }) => (launched.push({ url, interactive }), w.launch(url)),
+  };
+  try {
+    await boot("#mcp");
+    byText("button", "+ Ajouter un serveur MCP").click();
+    set(fieldInput("[data-form=mcp]", "Nom"), "Dossiers");
+    set($("[data-form=mcp] input[type=url]"), `${w.url}/mcp`);
+    byText("[data-form=mcp] button", "Tester la connexion").click();
+    const go = await waitFor(() => byText("[data-form=oauth] button", "Se connecter"), { timeout: 10000, label: "proposition de connexion" });
+    assert.match($("[data-form=oauth]").textContent, new RegExp(`Service de connexion : ${w.url}/auth`));
+    permCalls.length = 0;
+    go.click();
+    assert.deepEqual(permCalls.at(-1), [`http://${new URL(w.url).hostname}/*`], "accès au serveur d'autorisation demandé dans le clic (motif sans port)");
+    await waitFor(async () => (await store.loadConfig()).mcpServers[0]?.oauth?.accessToken === "at-1", { timeout: 10000, label: "jetons enregistrés" });
+    assert.equal(launched[0].interactive, true);
+    await waitFor(() => /Connecté à .*1 outil/.test(flashText()), { timeout: 10000, label: "outils listés" });
+    assert.match($("[data-form=oauth]").textContent, /Connecté via/);
+    byText("[data-form=oauth] button", "Se déconnecter").click();
+    await waitFor(async () => (await store.loadConfig()).mcpServers[0]?.oauth === null, { label: "déconnexion" });
+  } finally {
+    delete globalThis.browser.identity;
+    await w.close();
+  }
 });

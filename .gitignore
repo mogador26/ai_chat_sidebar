@@ -5,3 +5,7 @@ test-results/
 playwright-report/
 .firefox/
 .firefox-env
+# Archives de livraison (zip, bundle, xpi) : jamais versionnées
+*.zip
+*.bundle
+*.xpi

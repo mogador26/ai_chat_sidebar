@@ -3,17 +3,18 @@
 ## Principes fondamentaux
 
 ### I. Données locales, aucun serveur propre (NON NÉGOCIABLE)
-L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README.
+L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README. Un assistant « confidentiel » garantit qu'aucune requête (question, résumé, embeddings, outils) ne part vers une adresse non locale (feature 023).
 
 ### II. Sécurité par défaut
 - Aucune insertion de HTML dynamique (`innerHTML`, `eval`, `Function`) : le DOM se construit par `createElement`/`textContent`. Les liens sont limités à `http(s)` et `mailto`, les images distantes ne sont jamais chargées.
 - Toute exécution d'outil demande confirmation par défaut (autoriser / toujours autoriser / refuser). Les résultats d'outils et les documents sont traités comme des **données non fiables** (prompt injection) ; le prompt système le rappelle au modèle.
 - Les secrets (tokens, clés API) ne sont jamais journalisés ni inclus dans les exports par défaut ; l'import conserve les secrets locaux ; les autorisations « toujours » ne s'importent pas.
 - Les accès aux adresses locales/privées par les outils pilotés par le modèle sont refusés.
-- Les données personnelles détectables (e-mail, téléphone, IBAN, NIR, carte, clés d'API, IP) sont signalées **avant** tout envoi à un fournisseur, et l'utilisateur peut les masquer (feature 014). Les sauvegardes contenant des secrets sont chiffrées par une phrase de passe (feature 019).
+- Les données personnelles détectables (e-mail, téléphone, IBAN, NIR, carte, clés d'API, IP) sont signalées **avant** tout envoi à un fournisseur, et l'utilisateur peut les masquer (feature 014). Les sauvegardes contenant des secrets sont chiffrées par une phrase de passe (feature 019). Une liste de termes personnels complète la détection ; le masquage peut s'étendre aux résultats d'outils et extraits documentaires (feature 022).
+- Les connexions OAuth (serveurs MCP, feature 028) utilisent PKCE (S256), la vérification du `state` et HTTPS (sauf adresse locale) ; les jetons sont chiffrés comme les clés d'API et ne figurent jamais dans un export en clair.
 
 ### III. Permissions minimales
-Aucun accès réseau à l'installation. Les permissions d'hôte sont **optionnelles** et demandées par origine, au moment où l'utilisateur configure ou active la fonction (appel `permissions.request` synchrone dans le gestionnaire de clic). Toute nouvelle permission du manifeste est justifiée dans la spec concernée.
+Aucun accès réseau à l'installation. Les permissions d'hôte sont **optionnelles** et demandées par origine, au moment où l'utilisateur configure ou active la fonction (appel `permissions.request` synchrone dans le gestionnaire de clic). Toute nouvelle permission du manifeste est justifiée dans la spec concernée. Permissions obligatoires actuelles, toutes sans avertissement à l'installation : `storage`, `unlimitedStorage`, `menus`, `activeTab`, `scripting`, `identity` (fenêtre de connexion OAuth, que Firefox ne permet pas de déclarer facultative — feature 028).
 
 ### IV. Test d'abord, contre des serveurs simulés
 Chaque fonction est vérifiée par des tests `node:test` qui exécutent le vrai code (pages jsdom + faux serveurs HTTP OpenAI/Anthropic/MCP/RAG/embeddings, `fake-indexeddb`). Un bug corrigé reçoit un test de non-régression. Avant toute livraison doivent passer : `npm test`, `npm run test:e2e` (Playwright, dont l'audit d'accessibilité), `npm run test:firefox` (extension installée dans un vrai Firefox) et `npm run lint` (web-ext). Les comportements qu'aucun outil ne pilote (vraie barre latérale, menu du clic droit, affichage des invites, lecteur d'écran, Android) figurent dans la vérification manuelle d'`AGENTS.md` et sont marqués « non vérifiés automatiquement » dans `tasks.md`.
@@ -35,4 +36,4 @@ Spec-Driven Development selon [GitHub Spec Kit](https://github.com/github/spec-k
 ## Gouvernance
 Cette constitution prévaut sur les autres pratiques. Un écart doit être consigné dans la section « Suivi de complexité » du `plan.md` concerné. Amendement : modifier ce fichier, incrémenter la version, noter la date.
 
-**Version** : 1.3.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-11 (II : données sensibles et sauvegardes chiffrées ; IV : contrôles e2e, accessibilité et vrai Firefox ; VI : accessibilité WCAG 2.1 AA)
+**Version** : 1.4.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-12 (I : assistant confidentiel ; II : termes personnels, résultats d'outils, OAuth ; III : liste des permissions, `identity`)

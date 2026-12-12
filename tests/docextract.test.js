@@ -93,6 +93,17 @@ test("tableurs : cellules et lignes répétées (ODS) plafonnées, colonnes alig
   assert.equal(r.truncated, true);
 });
 
+test("EPUB : ordre de lecture (spine), titres de chapitres, scripts ignorés, DRM refusé (feature 026)", async () => {
+  const e = await ex("livre.epub");
+  assert.equal(
+    e.text,
+    "# Le Guide du freinage\n\n## Les plaquettes\nLes plaquettes de frein s’usent : contrôle tous les 20 000 km.\nSecond paragraphe.\n\n## Les disques\nUn disque voilé provoque des vibrations."
+  );
+  assert.equal(e.note, "2 chapitre(s)");
+  await assert.rejects(ex("protege.epub"), /protégé \(DRM\)/);
+  assert.equal(isExtractable("roman.EPUB"), true);
+});
+
 test("pages des extraits indexés (citations)", () => {
   const text = "[p. 1]\n" + "a ".repeat(400) + "\n\n[p. 2]\n" + "b ".repeat(400) + "\n\n[p. 3]\n" + "c ".repeat(50);
   const pieces = chunkText(text, { size: 500, overlap: 0 });

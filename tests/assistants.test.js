@@ -52,3 +52,16 @@ test("assistants : réglages effectifs (prompt, collections, web, serveurs MCP) 
   assert.deepEqual(cfg.mcpServers.map((s) => s.id), ["s2"]);
   assert.equal(cfg.settings.systemPrompt, "Tu es juriste.");
 });
+
+test("assistant confidentiel : web coupé, seuls les services locaux restent (feature 023)", () => {
+  const a = newAssistant({ id: "c", name: "Confidentiel", localOnly: true });
+  const cfg = applyAssistantToConfig({
+    mcpServers: [{ id: "m1", url: "https://mcp.example/mcp" }, { id: "m2", url: "http://localhost:3000/mcp" }],
+    remoteRag: [{ id: "r1", url: "http://192.168.1.4/rag" }, { id: "r2", url: "https://rag.example/q" }],
+    settings: { webSearchEnabled: true, assistants: [a], activeAssistantId: "c" },
+  });
+  assert.equal(cfg.settings.localOnly, true);
+  assert.equal(cfg.settings.webSearchEnabled, false);
+  assert.deepEqual(cfg.mcpServers.map((s) => s.id), ["m2"]);
+  assert.deepEqual(cfg.remoteRag.map((s) => s.id), ["r1"]);
+});

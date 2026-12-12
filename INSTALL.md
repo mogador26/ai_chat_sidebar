@@ -165,13 +165,14 @@ Options : Paramètres → **Général** → **Affichage** → « Titre de l'appl
 Paramètres → **Outils MCP** → **Ajouter** → URL du serveur (ex. `https://exemple.org/mcp`) + token éventuel → **Tester la connexion** (liste des outils) → **Enregistrer**.
 Seuls les serveurs **HTTP(S)** sont pris en charge ; un serveur « stdio » doit être exposé par un pont HTTP.
 Chaque exécution d'outil demande votre confirmation (**Autoriser / Toujours autoriser / Refuser**).
+Serveur qui demande une **connexion (OAuth)** : dans sa fiche, « Tester la connexion » affiche le service de connexion et le bouton **Se connecter** ; Firefox demande l'accès à ce service, puis la page de connexion s'ouvre. Après accord, la fenêtre se ferme et les outils apparaissent. Si le service refuse l'enregistrement automatique, saisissez l'identifiant client qu'il vous a fourni.
 Si le serveur propose des **ressources** (documents, données), le modèle peut les lister et les lire (avec la même confirmation). S'il propose des **prompts**, ouvrez le panneau **Outils** de la barre latérale : cliquez sur un prompt, remplissez ses champs (ceux marqués `*` sont obligatoires) puis **Insérer dans la saisie** ; relisez le texte et envoyez-le.
 
 ### Base documentaire (RAG)
 
 Paramètres → **RAG** :
 1. *(Optionnel)* **Embeddings** : choisissez un fournisseur et un modèle d'embeddings (recherche hybride plus pertinente). Sans cela, la recherche est lexicale.
-2. Créez une **collection**, puis importez des fichiers : **PDF** (page par page), **Word (.docx)**, **OpenDocument (.odt, .odp)**, **PowerPoint (.pptx)**, texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Tableurs **Excel (.xlsx)** et **OpenDocument (.ods)** : une section par feuille. Non lus : PDF scannés, PDF protégés par mot de passe, anciens `.doc` / `.ppt` / `.xls` (enregistrez-les en `.docx`, `.odt`, `.xlsx` ou PDF texte).
+2. Créez une **collection**, puis importez des fichiers : **PDF** (page par page), **Word (.docx)**, **OpenDocument (.odt, .odp)**, **PowerPoint (.pptx)**, texte, Markdown, HTML, CSV, JSON, code source, **base ChromaDB** (`chroma.sqlite3`, jusqu'à 500 Mo) ou export JSON/JSONL de Chroma. Tableurs **Excel (.xlsx)** et **OpenDocument (.ods)** : une section par feuille. Livres **EPUB** sans DRM. « Importer un dossier » importe un dossier entier (sous-dossiers compris). Non lus : PDF scannés, PDF protégés par mot de passe, anciens `.doc` / `.ppt` / `.xls` (enregistrez-les en `.docx`, `.odt`, `.xlsx` ou PDF texte).
 3. Dans la barre latérale, bouton **Outils** → cochez la collection.
 4. Les réponses qui s'appuient sur la base affichent des renvois **[1]**, **[2]** : cliquez dessus pour voir l'extrait, le document, la page et le lien vers la source (liste **Sources** sous la réponse).
 
@@ -189,12 +190,21 @@ Paramètres → **RAG** :
 - Variables : `{saisie}` (texte tapé après la commande), `{date}`, `{heure}`, `{page}` et `{sélection}` (la page ou la sélection est jointe, comme avec le bouton « Page »).
 - **Paramètres → Prompts et assistants** : créez vos prompts (quatre exemples fournis) et vos **assistants** (prompt système, fournisseur et modèle, collections, recherche web, serveurs MCP). Le sélecteur en haut du chat les active en un clic ; « Par défaut » revient aux réglages généraux.
 
+### Fichiers joints, modification d'une question
+
+- **📎** (à gauche de la saisie) ou **glisser-déposer** sur le chat : jusqu'à 5 fichiers joints à la prochaine question (PDF, Word, OpenDocument, PowerPoint, Excel, EPUB, texte, code). La puce indique la taille ; « Ajouter à la base » l'indexe ; ✕ la retire.
+- Survolez une de vos questions : **✏️ Modifier et relancer**. La suite de la conversation est gardée comme version : passez de l'une à l'autre avec **‹ 1/2 ›**.
+
 ### Historique, export et sauvegarde
 
 - Bouton **Historique** : la recherche porte sur le contenu des conversations ; l'icône de téléchargement exporte une conversation en Markdown, « Exporter tout » produit un fichier JSON.
 - **Paramètres → Général → Sauvegarde chiffrée complète** : cochez les contenus, choisissez une phrase de passe (12 caractères au moins) et créez le fichier `.aichat-backup`. Sur l'autre poste : choisissez le fichier, saisissez la phrase de passe, « Lire la sauvegarde », vérifiez le résumé puis « Restaurer » (Firefox demande l'accès aux serveurs restaurés). **Sans la phrase de passe, la sauvegarde est irrécupérable.**
 
 ### Données sensibles
+
+Termes personnels (noms de clients, projets…) : Paramètres → Général → Données sensibles → « Termes personnels à masquer », un par ligne (motif avancé : `/DOS-\d{6}/`). Cochez « Masquer aussi les résultats d'outils et les extraits documentaires » pour étendre le contrôle.
+
+**Assistant confidentiel** : dans un assistant (Paramètres → Prompts et assistants), cochez « Confidentiel — local uniquement ». Il faut un fournisseur local (ex. Ollama : `http://localhost:11434/v1`) ; avec un fournisseur distant, l'envoi est bloqué.
 
 Avant l'envoi, la question (et la page jointe) est examinée localement. Si des données sensibles sont trouvées, choisissez **Masquer et envoyer**, **Envoyer tel quel** ou **Annuler**. Réglages : Paramètres → Général → Données sensibles (demander / masquer automatiquement / ne pas contrôler ; exemption des fournisseurs locaux).
 
@@ -209,7 +219,9 @@ Raccourci : bouton 🌐 de la barre latérale. La lecture de page (`web_fetch`) 
 
 ### Indicateur énergie / CO₂
 
-Le cumul (jour, 7 jours, mois, total, par modèle, 30 derniers jours, export CSV) est dans **Paramètres → Énergie**.
+Le cumul (jour, 7 jours, mois, total, par modèle, 30 derniers jours, export CSV) est dans **Paramètres → Énergie**, avec un **budget mensuel** (alertes à 80 % et 100 %, rien n'est bloqué) et la suggestion d'un modèle plus léger pour les questions simples (bouton « Utiliser ce modèle »).
+
+Pour limiter une conversation à certains documents : panneau **Outils** → sous une collection active, « Limiter cette conversation à certains documents… ». Dans les sources d'une réponse, **Voir dans le document** montre le passage cité dans son contexte.
 
 
 Activé par défaut sous chaque réponse. Paramètres → **Général** → **Énergie et CO₂** :
@@ -267,6 +279,9 @@ La désinstallation efface les réglages, tokens, conversations et collections R
 | Import Chroma incomplet | base en mode WAL non synchronisée | fermez Chroma avant l'import |
 | « Impossible de déchiffrer : phrase de passe incorrecte ou fichier altéré » | mauvaise phrase de passe, fichier tronqué ou modifié | ressaisissez la phrase exacte ; sinon le fichier est inutilisable |
 | La réponse échoue : « limite de contexte » | conversation trop longue pour le modèle | nouvelle conversation, ou limite réelle du modèle dans Paramètres → Général → Longues conversations |
+| « Authentification requise » sur un serveur MCP | serveur protégé par OAuth | Paramètres → Outils MCP → le serveur → « Tester la connexion » puis « Se connecter » |
+| « L'assistant … est confidentiel » | fournisseur distant avec un assistant confidentiel | choisissez un fournisseur local, ou un autre assistant |
+| « livre protégé (DRM) » | EPUB avec gestion des droits | utilisez une version sans DRM |
 | « Impossible de lire cette page » | page interne de Firefox (`about:`), lecteur PDF intégré, boutique d'extensions, site protégé | copiez le texte dans la saisie, ou enregistrez le PDF et importez-le dans la base documentaire |
 | « Accès aux pages refusé » (bouton Page) | autorisation d'accès aux sites refusée | utilisez le clic droit → « Discuter de cette page », ou réessayez et acceptez |
 | « PDF sans texte (document scanné ?) » | PDF composé d'images | passez-le dans un logiciel de reconnaissance de caractères (OCR) puis réimportez |

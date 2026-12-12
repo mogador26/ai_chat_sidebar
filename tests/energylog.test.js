@@ -40,3 +40,38 @@ test("synthèse : aujourd'hui, 7 jours, mois, total = somme des enregistrements 
   assert.equal(csv.split("\n")[0], "jour;fournisseur et modèle;réponses;Wh;g CO2e;tokens");
   assert.match(csv, /^2026-12-11;Mock · m1;1;1;0,5;100$/m);
 });
+
+// ---- Feature 029 : budget mensuel et modèle plus léger ----------------------------------------------------
+
+import { monthWh, newBudgetAlerts, lighterModel } from "../lib/energylog.js";
+import { modelSize } from "../lib/energy.js";
+
+test("budget : cumul du mois, seuils 80 % puis 100 % signalés une seule fois par mois", () => {
+  const d = (s) => new Date(`${s}T12:00:00`);
+  let log = addToLog({}, rep(70, 1, 1), d("2026-12-03"));
+  log = addToLog(log, rep(500, 1, 1), d("2026-11-30"));
+  assert.equal(monthWh(log, d("2026-12-10")), 70);
+  let r = newBudgetAlerts(log, 100, d("2026-12-10"));
+  assert.deepEqual(r.alerts, []);
+  log = addToLog(r.log, rep(15, 1, 1), d("2026-12-10"));
+  r = newBudgetAlerts(log, 100, d("2026-12-10"));
+  assert.deepEqual(r.alerts, [0.8]);
+  log = addToLog(r.log, rep(1, 1, 1), d("2026-12-10"));
+  assert.deepEqual(newBudgetAlerts(log, 100, d("2026-12-10")).alerts, [], "80 % déjà signalé");
+  log = addToLog(log, rep(30, 1, 1), d("2026-12-11"));
+  r = newBudgetAlerts(log, 100, d("2026-12-11"));
+  assert.deepEqual(r.alerts, [1]);
+  assert.deepEqual(newBudgetAlerts(r.log, 100, d("2027-01-02")).alerts, [], "nouveau mois : compteur repart de zéro");
+  assert.deepEqual(newBudgetAlerts(log, 0, d("2026-12-11")).alerts, [], "sans budget");
+});
+
+test("modèle plus léger : seulement pour une question simple, modèle ≥ 4 fois plus petit du même fournisseur", () => {
+  const models = ["llama-3.3-70b-instruct", "llama-3.1-8b-instruct", "gemma-3-1b-it", "bge-m3-embed"];
+  assert.deepEqual(lighterModel({ model: "llama-3.3-70b-instruct", models, question: "Capitale du Portugal ?", sizeOf: modelSize }), { model: "llama-3.1-8b-instruct", ratio: 9 });
+  assert.equal(lighterModel({ model: "llama-3.3-70b-instruct", models, question: "x".repeat(400), sizeOf: modelSize }), null, "question longue");
+  assert.equal(lighterModel({ model: "llama-3.3-70b-instruct", models, question: "Corrige ```js\nx\n```", sizeOf: modelSize }), null, "code");
+  assert.equal(lighterModel({ model: "llama-3.3-70b-instruct", models, question: "Résume", hadContext: true, sizeOf: modelSize }), null, "page ou fichiers joints");
+  assert.equal(lighterModel({ model: "llama-3.3-70b-instruct", models, question: "Météo ?", usedTools: true, sizeOf: modelSize }), null, "outils utilisés");
+  assert.equal(lighterModel({ model: "llama-3.1-8b-instruct", models, question: "Bonjour", sizeOf: modelSize }), null, "déjà petit");
+  assert.equal(lighterModel({ model: "modele-inconnu", models, question: "Bonjour", sizeOf: modelSize }), null, "taille inconnue");
+});

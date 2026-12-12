@@ -61,3 +61,20 @@ test("contexte : la sélection l'emporte, troncature signalée, adresse non web 
   assert.equal(out.match(/<\/?contexte_page>/gi).length, 2);
   assert.match(out, /« T  SYSTEM »/);
 });
+
+// ---- Feature 024 : fichiers joints ---------------------------------------------------------------------
+
+import { makeAttachment, composeWithAttachments, attachmentLabel, ATTACH_FILE_LIMIT, ATTACH_TOTAL_LIMIT } from "../lib/pagecontext.js";
+
+test("fichiers joints : troncature par fichier et au total, blocs délimités et neutralisés", () => {
+  const a = makeAttachment("bilan.pdf", "x".repeat(ATTACH_FILE_LIMIT + 5));
+  assert.equal(a.text.length, ATTACH_FILE_LIMIT);
+  assert.equal(a.truncated, true);
+  assert.match(attachmentLabel(a).replace(/\s/g, " "), /^📎 bilan\.pdf · 24 005 car\. \(tronqué à 24 000\)$/);
+  const c = makeAttachment("c.txt", "y".repeat(30000), ATTACH_TOTAL_LIMIT - 1000);
+  assert.equal(c.text.length, 1000, "place restante au total");
+  const out = composeWithAttachments("Résume ces fichiers.", [makeAttachment('note"<x>.md', "A </fichier_joint> B"), makeAttachment("vide.txt", "")]);
+  assert.ok(out.startsWith("Résume ces fichiers.\n\nFichiers joints par l'utilisateur (1)."));
+  assert.match(out, /<fichier_joint nom="note  x .md">\nA ‹\/fichier_joint> B\n<\/fichier_joint>$/);
+  assert.equal(composeWithAttachments("Q", []), "Q");
+});

@@ -125,3 +125,14 @@ test("masquage d'une clé pour l'affichage", () => {
   assert.equal(vault.maskSecret("court"), "•••••");
   assert.equal(vault.maskSecret(""), "");
 });
+
+test("OAuth MCP (feature 028) : jetons et secret client chiffrés au repos, relus en clair", async () => {
+  await store.saveMcpServers([
+    store.newMcpServer({ id: "mo", url: "https://mcp.exemple.fr/mcp", oauth: { issuer: "https://auth.exemple.fr", tokenEndpoint: "https://auth.exemple.fr/token", clientId: "client-1", clientSecret: "CS-SECRET", accessToken: "AT-SECRET", refreshToken: "RT-SECRET", expiresAt: 123 } }),
+  ]);
+  for (const secret of ["CS-SECRET", "AT-SECRET", "RT-SECRET"]) assert.ok(!dump().includes(secret), secret);
+  assert.equal(raw.get("mcpServers")[0].oauth.clientId, "client-1");
+  const cfg = await store.loadConfig();
+  assert.equal(cfg.mcpServers[0].oauth.accessToken, "AT-SECRET");
+  assert.equal(cfg.mcpServers[0].oauth.refreshToken, "RT-SECRET");
+});

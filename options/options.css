@@ -72,3 +72,9 @@ td.num { text-align: right; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Budget énergie (feature 029) */
+.gauge { height: 10px; border-radius: 5px; background: var(--bg3, #e5e7eb); overflow: hidden; margin: 6px 0; }
+.gauge-fill { height: 100%; background: var(--ok, #16a34a); }
+.gauge.near .gauge-fill { background: var(--warn, #b45309); }
+.gauge.over .gauge-fill { background: var(--error, #b91c1c); }

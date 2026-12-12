@@ -62,3 +62,21 @@ test("accessibilité : flux non annoncé jeton par jeton, fin de réponse annonc
   await expect(page.locator("#sr-announce")).toHaveText("Réponse terminée.");
   await expect(page.locator("#messages")).toHaveAttribute("aria-busy", "false");
 });
+
+test("accessibilité (v1.7) : fichiers joints, modification d'une question avec versions, badge local", async ({ page }) => {
+  await seedProvider(page);
+  await page.reload();
+  await expect(page.locator("#provider")).toHaveValue("p_e2e");
+  await page.locator("#attach-input").setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\nLes plaquettes s'usent.") });
+  await expect(page.locator("#attach-slot .ctx-chip")).toHaveCount(1);
+  await audit(page, "puce de fichier joint");
+  await ask(page, "Que dit ce fichier ?");
+  await page.locator(".msg.user [aria-label='Modifier cette question et relancer']").click();
+  await expect(page.locator(".edit-box")).toBeFocused();
+  await audit(page, "édition d'une question");
+  await page.locator(".edit-box").fill("Résume ce fichier");
+  await page.locator(".edit-box").press("Enter");
+  await expect(page.locator(".user-actions .versions")).toHaveText("2/2");
+  await expect(page.locator("#send")).not.toHaveClass(/stop/);
+  await audit(page, "sélecteur de versions");
+});

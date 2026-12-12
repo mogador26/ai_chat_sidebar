@@ -209,3 +209,31 @@ mark.unmasked { background: transparent; border-bottom: 1px dashed currentColor;
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Assistant confidentiel (feature 023) */
+.assistant-row { display: flex; align-items: center; gap: 6px; }
+.assistant-row #assistant { flex: 1; min-width: 0; }
+#local-badge { white-space: nowrap; }
+
+/* Fichiers joints (feature 024) */
+#attach-slot { display: grid; gap: 4px; margin: 0 0 6px; }
+#composer #btn-attach { align-self: flex-end; }
+body.dropping::after { content: "Déposez les fichiers pour les joindre à la question"; position: fixed; inset: 8px; display: grid; place-items: center; border: 2px dashed var(--accent, #2563eb); border-radius: 12px; background: color-mix(in srgb, var(--bg) 85%, transparent); font-weight: 600; pointer-events: none; z-index: 50; }
+
+/* Modifier et relancer (feature 025) */
+.msg.user { flex-direction: column; align-items: flex-end; }
+.user-actions { justify-content: flex-end; align-items: center; }
+.user-actions .versions { font-size: 12px; color: var(--muted); min-width: 2.5em; text-align: center; }
+.bubble.editing { width: 100%; }
+.edit-box { width: 100%; box-sizing: border-box; font: inherit; }
+.msg.user:hover .msg-actions, .msg.user:focus-within .msg-actions, .user-actions:has(.versions) { opacity: 1; }
+
+/* Source précise (feature 027) */
+mark.hl { background: color-mix(in srgb, var(--accent, #2563eb) 25%, transparent); color: inherit; border-radius: 2px; }
+.doc-view { font-size: 13px; line-height: 1.5; white-space: pre-wrap; max-height: 60vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+.doc-chunk.cited { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; border-radius: 4px; }
+.doc-filter { margin: 0 0 6px 24px; font-size: 12px; }
+#docfilter-slot { margin: 0 0 6px; }
+
+/* Budget énergie et modèle plus léger (feature 029) */
+.energy-hint { font-size: 12px; color: var(--muted); margin: 2px 0 0; }

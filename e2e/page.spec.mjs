@@ -46,7 +46,7 @@ test("base documentaire : import d'un PDF et d'un DOCX dans le vrai navigateur (
   await page.getByRole("button", { name: "Créer" }).click();
   await expect(page.locator("[data-form=documents]")).toBeVisible(); // collection créée : ses documents sont affichés
   const fx = (n) => fileURLToPath(new URL(`../tests/fixtures/${n}`, import.meta.url));
-  await page.locator("[data-form=documents] input[type=file]").setInputFiles([fx("doc.pdf"), fx("doc.docx"), fx("scan.pdf")]);
+  await page.getByLabel("Fichiers à importer").setInputFiles([fx("doc.pdf"), fx("doc.docx"), fx("scan.pdf")]);
   const log = page.locator("[data-form=documents] .log li");
   await expect(log.filter({ hasText: "doc.pdf" })).toHaveClass("ok", { timeout: 20_000 });
   await expect(log.filter({ hasText: "doc.pdf" })).toContainText("PDF : 2 page(s)");

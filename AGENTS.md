@@ -8,7 +8,7 @@ Instructions pour tout agent de développement (assistant IA de code, quel qu'il
 
 ## 1. Le projet
 
-**AI Chat Sidebar** : extension Firefox (Manifest V3) de chat avec des LLM (API compatibles OpenAI et Anthropic), outils MCP (outils, ressources, prompts), RAG local (PDF, Office, tableurs, ChromaDB, pages capturées, citations cliquables), recherche web, contexte de page et menu du clic droit, masquage des données sensibles, prompts personnels et assistants, résumé des longues conversations, sauvegarde chiffrée, indicateur et bilan énergie / CO₂, envoi par e-mail via la messagerie de l'utilisateur, clés API chiffrées.
+**AI Chat Sidebar** : extension Firefox (Manifest V3) de chat avec des LLM (API compatibles OpenAI et Anthropic), outils MCP (outils, ressources, prompts, connexion OAuth), RAG local (PDF, Office, tableurs, EPUB, dossiers, ChromaDB, pages capturées, citations cliquables avec passage dans son document), recherche web, contexte de page et menu du clic droit, masquage des données sensibles et de termes personnels, assistant confidentiel (local uniquement), fichiers joints, modification d'une question avec versions, prompts personnels et assistants, résumé des longues conversations, sauvegarde chiffrée, indicateur, bilan et budget énergie / CO₂, envoi par e-mail via la messagerie de l'utilisateur, clés API chiffrées.
 
 - **Langue** : interface, messages d'erreur, documentation et specs **en français**.
 - **Pas d'étape de build** : modules ES natifs, aucune dépendance d'exécution ; le dossier est chargeable tel quel dans Firefox.
@@ -25,6 +25,8 @@ options/                         page de paramètres
 content/extract.js               script injecté à la demande (texte d'une page)
 lib/redact.js · history.js · assistants.js · context.js · energylog.js · backup.js · backupdata.js
                                  masquage, historique, prompts/assistants, longues conversations, bilan énergie, sauvegarde
+lib/fileread.js · branches.js · sourceview.js · oauth.js
+                                 lecture de fichiers (import, dossier, pièces jointes), versions, source précise, OAuth MCP
 vendor/pdfjs/                    pdf.js, copie conforme épinglée (ne pas modifier : npm run vendor:pdfjs)
 tests/                           tests node:test (+ fixtures/)
 e2e/                             tests de bout en bout Playwright (*.spec.mjs, serveur simulé, shim d'API)
@@ -146,6 +148,12 @@ Firefox de bureau, extension chargée par `about:debugging` → « Charger un mo
 - [ ] Clic droit sur `about:addons` ou un PDF ouvert dans Firefox : message « Impossible de lire cette page ».
 - [ ] Ajout d'un fournisseur : l'invite d'accès à l'origine de l'API s'affiche.
 - [ ] Citations : une réponse issue de la base documentaire affiche `[1]` cliquables et la liste « Sources ».
+
+Fonctions v1.7 :
+- [ ] Glisser un PDF depuis le gestionnaire de fichiers sur la barre latérale : repère « Déposez… », puce 📎.
+- [ ] Paramètres → RAG → « Importer un dossier » : le sélecteur de dossier de Firefox s'ouvre ; récapitulatif importés / ignorés.
+- [ ] Serveur MCP protégé par OAuth réel (ex. un serveur de démonstration du fournisseur) : « Se connecter » ouvre la fenêtre du service, retour automatique, outils listés ; « Se déconnecter » efface les jetons.
+- [ ] Assistant confidentiel avec Ollama local : badge « 🔒 Local » ; avec un fournisseur distant : envoi bloqué.
 
 Accessibilité (lecteur d'écran NVDA sous Windows ou Orca sous Linux) :
 - [ ] Tab parcourt l'en-tête, la conversation et la saisie dans l'ordre ; chaque bouton a un nom prononcé.
