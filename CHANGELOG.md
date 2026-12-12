@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.8.0...v1.9.0) (2026-12-12)
+
+
+### Features
+
+* page d'accueil à l'installation expliquant les données transmises ([dd9ac82](https://github.com/mogador26/ai_chat_sidebar/commit/dd9ac82c099cf2934840e4576b9138a7856c37ac))
+
 ## [1.8.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.7.0...v1.8.0) (2026-12-12)
 
 
