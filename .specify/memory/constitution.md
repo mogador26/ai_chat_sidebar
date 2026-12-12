@@ -3,7 +3,7 @@
 ## Principes fondamentaux
 
 ### I. Données locales, aucun serveur propre (NON NÉGOCIABLE)
-L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README. Un assistant « confidentiel » garantit qu'aucune requête (question, résumé, embeddings, outils) ne part vers une adresse non locale (feature 023). Minimisation : l'utilisateur peut fixer une durée de conservation des conversations (feature 030) ; les exports de documents (.odt, .docx) sont produits localement (feature 032).
+L'extension n'a pas de backend et n'émet aucune télémétrie. Messages, extraits RAG, pages et résultats d'outils ne quittent le navigateur que vers les URLs que l'utilisateur a configurées (fournisseurs, MCP, RAG distant, moteur de recherche) ou qu'il a approuvées (lecture d'une page web). Tout nouvel envoi de données vers un tiers exige une mention explicite dans l'interface et dans le README ; toute catégorie déclarée à Firefox (`data_collection_permissions`) est expliquée sur la page d'accueil et dans `PRIVACY.md` (feature 034, vérifié par test). Un assistant « confidentiel » garantit qu'aucune requête (question, résumé, embeddings, outils) ne part vers une adresse non locale (feature 023). Minimisation : l'utilisateur peut fixer une durée de conservation des conversations (feature 030) ; les exports de documents (.odt, .docx) sont produits localement (feature 032).
 
 ### II. Sécurité par défaut
 - Aucune insertion de HTML dynamique (`innerHTML`, `eval`, `Function`) : le DOM se construit par `createElement`/`textContent`. Les liens sont limités à `http(s)` et `mailto`, les images distantes ne sont jamais chargées.
@@ -37,4 +37,4 @@ Spec-Driven Development selon [GitHub Spec Kit](https://github.com/github/spec-k
 ## Gouvernance
 Cette constitution prévaut sur les autres pratiques. Un écart doit être consigné dans la section « Suivi de complexité » du `plan.md` concerné. Amendement : modifier ce fichier, incrémenter la version, noter la date.
 
-**Version** : 1.5.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-12 (I : durée de conservation, exports locaux ; II : chiffrement au repos ; contraintes : stockage chiffré)
+**Version** : 1.5.0 | **Ratifiée** : 2026-10-27 | **Dernière modification** : 2026-12-12 (I : durée de conservation, exports locaux, page d'accueil des données transmises ; II : chiffrement au repos ; contraintes : stockage chiffré)

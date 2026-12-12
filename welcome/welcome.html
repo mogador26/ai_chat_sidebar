@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Chat — Bienvenue et données transmises</title>
+  <link rel="stylesheet" href="../lib/common.css">
+  <link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+  <main class="wrap">
+    <h1>Bienvenue dans <span class="app-title">AI Chat</span></h1>
+    <p class="lead">Avant de commencer, voici ce que signifient les « données collectées » affichées par Firefox à l'installation, et où elles vont.</p>
+
+    <section aria-labelledby="h-essentiel" class="card essentiel">
+      <h2 id="h-essentiel">L'essentiel</h2>
+      <ul>
+        <li><strong>Aucun serveur propre, aucune télémétrie</strong> : l'éditeur de l'extension ne reçoit rien, ni vos messages, ni vos clés, ni des statistiques d'usage.</li>
+        <li>Vos données partent <strong>uniquement vers les services que vous configurez</strong> vous-même (fournisseur d'IA, serveurs MCP, services documentaires, moteur de recherche).</li>
+        <li>Avec un fournisseur installé sur votre ordinateur (Ollama, LM Studio…), <strong>rien ne quitte votre machine</strong>.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="h-categories">
+      <h2 id="h-categories">Les trois catégories annoncées par Firefox</h2>
+      <p>Firefox appelle « collecte » toute donnée qu'une extension transmet hors du navigateur, même vers un service que vous avez choisi. Le texte de sa fenêtre d'installation est fixé par Firefox ; voici le détail.</p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Tableau des données transmises (défilement horizontal possible)">
+        <table>
+          <caption>Données transmises, destinataire et moment de l'envoi</caption>
+          <thead>
+            <tr><th scope="col">Catégorie affichée par Firefox</th><th scope="col">Ce qui est envoyé</th><th scope="col">À qui</th><th scope="col">Quand</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Communications personnelles</th>
+              <td>Vos questions, l'historique de la conversation en cours et les fichiers que vous joignez.</td>
+              <td>Le fournisseur d'IA choisi dans le chat (et les outils que vous approuvez).</td>
+              <td>À chaque message que vous envoyez.</td>
+            </tr>
+            <tr>
+              <th scope="row">Informations d'authentification</th>
+              <td>Vos clés d'API et jetons de connexion (OAuth).</td>
+              <td>Uniquement le service auquel chaque clé appartient.</td>
+              <td>À chaque requête vers ce service.</td>
+            </tr>
+            <tr>
+              <th scope="row">Contenu des sites web</th>
+              <td>Le texte d'une page ou d'une sélection (jamais les champs de formulaire ni les mots de passe).</td>
+              <td>Le fournisseur d'IA choisi ; votre base documentaire locale si vous l'y ajoutez.</td>
+              <td>Seulement à votre demande : bouton « Page », clic droit, ou mise à jour d'une page capturée. Jamais en arrière-plan.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-local">
+      <h2 id="h-local">Ce qui reste dans votre navigateur</h2>
+      <ul>
+        <li>Conversations, base documentaire, prompts, assistants et bilan énergie sont stockés dans votre profil Firefox, <strong>chiffrés</strong> (AES-256-GCM) avec vos clés d'API.</li>
+        <li>Un <strong>mot de passe principal</strong> facultatif les rend illisibles sans lui (Paramètres → Général).</li>
+        <li>Vous pouvez fixer une <strong>durée de conservation</strong> des conversations, et <strong>masquer les données sensibles</strong> (e-mails, IBAN, termes personnels…) avant chaque envoi.</li>
+        <li>Chaque outil (MCP, lecture d'une page web) demande votre <strong>confirmation</strong> avant de s'exécuter.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="h-suite">
+      <h2 id="h-suite">Pour commencer</h2>
+      <p>Ajoutez un fournisseur d'IA (adresse de l'API et clé), puis ouvrez le chat.</p>
+      <div class="row">
+        <button type="button" class="btn primary" id="btn-options">Configurer un fournisseur</button>
+        <button type="button" class="btn" id="btn-chat">Ouvrir le chat</button>
+      </div>
+      <p class="hint">Cette page reste accessible depuis Paramètres → Général → « Données transmises et confidentialité ». Documentation complète : <a href="https://github.com/mogador26/ai_chat_sidebar#s%C3%A9curit%C3%A9-et-confidentialit%C3%A9" target="_blank" rel="noopener noreferrer">section Sécurité et confidentialité du README</a>.</p>
+    </section>
+  </main>
+  <script type="module" src="welcome.js"></script>
+</body>
+</html>

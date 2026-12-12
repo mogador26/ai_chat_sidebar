@@ -111,7 +111,9 @@ Pour tester sans signature : Firefox **Nightly** pour Android (même menu), ou `
 
 ## 5. Premier démarrage : configurer un fournisseur d'IA
 
-La page **Paramètres** s'ouvre à la première installation. Pour la rouvrir : `about:addons` → AI Chat Sidebar → **Options**, ou le bouton ⚙ de la barre latérale.
+**Pendant l'installation**, Firefox indique que l'extension « collecte » des communications personnelles, des informations d'authentification et le contenu des sites web. Cela signifie seulement que ces données peuvent être **envoyées aux services que vous configurerez** (votre fournisseur d'IA, vos serveurs MCP…) : l'extension n'a aucun serveur propre et aucune télémétrie.
+
+À la première installation, une page **Bienvenue** s'ouvre : elle détaille, pour chaque catégorie, ce qui est envoyé, à qui et quand (texte également dans [`PRIVACY.md`](PRIVACY.md)). Son bouton **Configurer un fournisseur** ouvre les **Paramètres**. Pour rouvrir la page : Paramètres → **Général** → « Données transmises et confidentialité ». Pour rouvrir les paramètres : `about:addons` → AI Chat Sidebar → **Options**, ou le bouton ⚙ de la barre latérale.
 
 ### 5.1 Ajouter un fournisseur
 

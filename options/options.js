@@ -1815,6 +1815,14 @@ export async function init() {
       msg,
       el("h3", {}, "Comportement du modèle"),
       el("div", { class: "grid" }, field("Prompt système", sys, "Instructions envoyées au début de chaque conversation.", "span2"), numberField("Température", "temperature", { min: 0, max: 2, step: 0.1, nullable: true, hint: "Vide = valeur par défaut du serveur. Certains modèles de raisonnement refusent ce paramètre." }), numberField("Longueur max. de réponse (API Anthropic)", "maxTokens", { min: 256, max: 128000, step: 256, hint: "Paramètre obligatoire pour Anthropic ; ignoré pour les API compatibles OpenAI." })),
+      el("h3", {}, "Données transmises et confidentialité"),
+      el(
+        "p",
+        { class: "hint" },
+        "Ce que signifient les catégories de données affichées par Firefox à l'installation, où vont vos données et ce qui reste dans le navigateur : ",
+        el("a", { href: "../welcome/welcome.html", target: "_blank", rel: "noopener" }, "Données transmises et confidentialité"),
+        "."
+      ),
       el("h3", {}, "Conservation des conversations"),
       el(
         "div",

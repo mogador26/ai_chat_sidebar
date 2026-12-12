@@ -1,5 +1,5 @@
 // Serveur des tests de bout en bout : sert les fichiers de l'extension et simule une API LLM compatible OpenAI.
-//   GET  /sidebar/…, /options/…, /lib/…      fichiers de l'extension (lecture seule, rien d'autre)
+//   GET  /sidebar/…, /options/…, /welcome/…, /lib/…      fichiers de l'extension (lecture seule, rien d'autre)
 //   GET  /mock/v1/models                      liste de modèles (dont un modèle d'embeddings, à exclure du chat)
 //   POST /mock/v1/chat/completions            réponse en flux SSE ; le contenu dépend du dernier message
 //   GET  /mock/_requests  ·  POST /mock/_reset  journal des requêtes reçues (assertions des tests)
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORT = Number(process.env.E2E_PORT || 4173);
-const SERVED = /^\/(sidebar|options|lib|icons|vendor|content)\//;
+const SERVED = /^\/(sidebar|options|welcome|lib|icons|vendor|content)\//;
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json" };
 
 let requests = [];

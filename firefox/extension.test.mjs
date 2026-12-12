@@ -101,20 +101,21 @@ async function fill(css, value) {
   await s.type(el, value);
 }
 
-test("installation : manifeste accepté, script de fond actif (page de configuration ouverte), menus déclarés", async () => {
-  // À l'installation, background.js ouvre la page des paramètres dans un onglet
+test("installation : manifeste accepté, script de fond actif (page d'accueil ouverte), menus déclarés", async () => {
+  // À l'installation, background.js ouvre la page d'accueil (données transmises, feature 034) dans un onglet
   let found = false;
   for (let i = 0; i < 50 && !found; i++) {
     for (const h of await s.handles()) {
       await s.switchTo(h);
-      if (String(await s.currentUrl()).startsWith(`${EXT}/options/options.html`)) {
+      if (String(await s.currentUrl()).startsWith(`${EXT}/welcome/welcome.html`)) {
         found = true;
         break;
       }
     }
     if (!found) await new Promise((r) => setTimeout(r, 200));
   }
-  assert.ok(found, "page de configuration ouverte par le script de fond");
+  assert.ok(found, "page d'accueil ouverte par le script de fond");
+  await s.waitFor(`return document.readyState === "complete" && document.querySelectorAll("tbody tr").length === 3 && document.querySelector("h1").textContent.includes("Bienvenue");`, { label: "contenu de la page d'accueil" });
   extTab = await s.send("GET", "/window");
   await s.waitFor(`return document.readyState === "complete";`, { label: "paramètres chargés" });
   const perms = await s.run(`return browser.permissions.getAll();`);

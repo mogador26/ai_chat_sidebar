@@ -27,6 +27,7 @@ Chat avec des LLM dans la barre latérale de Firefox, avec **outils MCP**, **RAG
 - **Longues conversations** : compteur de tokens (taille envoyée / limite du modèle) ; près de la limite, les anciens échanges sont résumés par le même fournisseur au lieu de provoquer une erreur — l'historique affiché reste complet.
 - **Sauvegarde chiffrée** : un fichier `.aichat-backup` (AES-256-GCM, phrase de passe) avec configuration et clés, prompts et assistants, conversations, collections avec embeddings et bilan énergie, pour changer de poste ou de profil.
 - **Bilan énergie cumulé** : Paramètres → Énergie (aujourd'hui, 7 jours, mois, total, par modèle, 30 derniers jours, export CSV), **budget mensuel** avec alertes à 80 % et 100 %, suggestion d'un modèle plus léger pour les questions simples (appliquée seulement si vous cliquez).
+- **Transparence** : à l'installation, une page d'accueil explique les catégories de données annoncées par Firefox (ce qui est envoyé, à qui, quand) ; elle reste accessible depuis Paramètres → Général. Voir aussi [`PRIVACY.md`](PRIVACY.md).
 - **Accessibilité** : navigation complète au clavier, compatible lecteurs d'écran ; audit automatique axe-core (WCAG 2.1 AA) en CI.
 
 ## Téléchargement
@@ -54,7 +55,7 @@ Prérequis : Firefox ≥ 140 (bureau).
 **Avec web-ext** : `npm install` puis `npm start` (lance un Firefox de développement avec l'extension).
 
 **Paquet** : `npm run build` produit `dist/*.zip`. Pour une installation permanente il faut le faire signer (AMO, « non répertorié » suffit pour un usage personnel).
-Avant de publier, changez l'identifiant `browser_specific_settings.gecko.id` dans `manifest.json` et relisez `data_collection_permissions`.
+Avant de publier, changez l'identifiant `browser_specific_settings.gecko.id` dans `manifest.json` et relisez `data_collection_permissions` (à tenir en accord avec `welcome/welcome.html` et `PRIVACY.md`, utilisable comme politique de confidentialité sur addons.mozilla.org).
 
 Seuls les modèles de **génération de texte** sont proposés pour discuter : les modèles d'embeddings, de reranking, audio ou image sont repérés (par le champ `type` de l'API quand il existe, sinon par leur nom) et exclus de la liste et du choix automatique ; les embeddings se choisissent dans l'onglet RAG. Dans la barre latérale, changer de **fournisseur** recharge aussitôt la liste des modèles de ce fournisseur (interrogée sur son API si elle n'est pas encore connue) et reprend le dernier modèle utilisé avec lui. La liste déroulante **Modèle** propose les modèles du fournisseur choisi ; le bouton ↻ la met à jour depuis l'API (`/models`), et « Autre modèle… » permet de saisir un nom à la main.
 
@@ -155,7 +156,7 @@ Dans la barre latérale, le bouton **Outils** permet d'activer/désactiver chaqu
 
 - **Données sensibles** : contrôlées avant chaque envoi (Paramètres → Général → Données sensibles) ; la table des marqueurs reste dans la conversation locale. Limite : noms, adresses postales et résultats d'outils ne sont pas filtrés.
 - **Sauvegardes** : chiffrées de bout en bout par votre phrase de passe (PBKDF2 600 000 itérations, AES-256-GCM, en-tête authentifié) ; les autorisations « toujours autoriser » ne sont jamais restaurées.
-- **Lecture des pages** : jamais en arrière-plan. Le texte d'une page n'est lu qu'à votre demande (entrée du menu du clic droit — autorisation temporaire `activeTab`, sans accès permanent — ou bouton « Page », qui demande l'accès aux sites une fois, refusable). Il part vers le fournisseur IA choisi, délimité et signalé au modèle comme une donnée (une page peut contenir des instructions piégées). Les champs de formulaire (mots de passe…) ne sont jamais lus. Permissions du manifeste : `menus`, `activeTab`, `scripting`, `identity` (fenêtre de connexion OAuth des serveurs MCP) — aucune n'affiche d'avertissement à l'installation ; la transmission de contenu de pages est déclarée à Firefox (`data_collection_permissions` : `websiteContent`).
+- **Lecture des pages** : jamais en arrière-plan. Le texte d'une page n'est lu qu'à votre demande (entrée du menu du clic droit — autorisation temporaire `activeTab`, sans accès permanent — ou bouton « Page », qui demande l'accès aux sites une fois, refusable). Il part vers le fournisseur IA choisi, délimité et signalé au modèle comme une donnée (une page peut contenir des instructions piégées). Les champs de formulaire (mots de passe…) ne sont jamais lus. Permissions du manifeste : `menus`, `activeTab`, `scripting`, `identity` (fenêtre de connexion OAuth des serveurs MCP) — aucune n'affiche d'avertissement à l'installation ; les données transmises sont déclarées à Firefox (`data_collection_permissions` : `personalCommunications`, `authenticationInfo`, `websiteContent`) ; Firefox les présente comme une « collecte » dans sa fenêtre d'installation, dont le texte n'est pas modifiable : la page d'accueil de l'extension et [`PRIVACY.md`](PRIVACY.md) précisent qu'elles ne vont qu'aux services que vous configurez.
 
 - L'extension n'a **pas de serveur propre** : vos messages, extraits RAG et résultats d'outils ne vont qu'aux URLs que vous configurez.
 - **Chiffrement au repos** : en plus des clés API, le contenu et les titres des conversations, les termes à masquer et les noms, adresses et textes de la base documentaire sont chiffrés avec la même clé. Avec un mot de passe principal, ils sont illisibles tant qu'il n'est pas saisi (historique « 🔒 verrouillé ») ; le perdre fait perdre ces données. Restent en clair : dates, tailles, embeddings (vecteurs) et noms de collections.
@@ -189,6 +190,7 @@ lib/pagerefresh.js       pages capturées à jour (relecture, comparaison, rempl
 lib/markdown.js, dom.js  rendu sûr, helpers DOM
 sidebar/                 interface de chat
 options/                 paramètres
+welcome/                 page d'accueil (données transmises), ouverte à l'installation
 tests/                   tests node:test ; e2e/ : Playwright ; firefox/ : extension installée dans un vrai Firefox
 ```
 

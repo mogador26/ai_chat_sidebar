@@ -110,5 +110,6 @@ api.runtime.onStartup.addListener(createMenus);
 api.runtime.onInstalled.addListener(({ reason }) => {
   applyOpenMode();
   createMenus();
-  if (reason === "install") api.runtime.openOptionsPage();
+  // Première installation : page d'accueil expliquant les données transmises (feature 034), puis paramètres depuis celle-ci
+  if (reason === "install") api.tabs.create({ url: api.runtime.getURL("welcome/welcome.html") });
 });

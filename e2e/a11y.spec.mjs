@@ -107,3 +107,12 @@ test("accessibilité (v1.8) : menu « Exporter » d'une réponse et de l'histori
   await expect(page.getByRole("button", { name: "Vérifier les pages capturées" })).toBeVisible();
   await audit(page, "documents : pages capturées");
 });
+
+test("accessibilité (v1.9) : page d'accueil « Données transmises et confidentialité »", async ({ page }) => {
+  await page.goto("/welcome/welcome.html");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Bienvenue");
+  await expect(page.getByRole("table")).toBeVisible();
+  await audit(page, "page d'accueil");
+  await page.setViewportSize({ width: 360, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});

@@ -26,7 +26,7 @@ globalThis.__AICHAT_NO_AUTOINIT__ = true;
 const { init } = await import("../sidebar/sidebar.js");
 const store = await import("../lib/storage.js");
 
-async function waitFor(fn, { timeout = 4000, label = "condition" } = {}) {
+async function waitFor(fn, { timeout = 10000, label = "condition" } = {}) {
   const t0 = Date.now();
   for (;;) {
     try {

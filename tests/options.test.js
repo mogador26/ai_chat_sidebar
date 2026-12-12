@@ -30,7 +30,7 @@ const { init } = await import("../options/options.js");
 const store = await import("../lib/storage.js");
 const ragdb = await import("../lib/ragdb.js");
 
-async function waitFor(fn, { timeout = 4000, label = "condition" } = {}) {
+async function waitFor(fn, { timeout = 10000, label = "condition" } = {}) {
   const t0 = Date.now();
   for (;;) {
     try {

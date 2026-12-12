@@ -22,6 +22,7 @@ manifest.json, background.js     extension (MV3, event page)
 lib/                             modules partagés (llm, mcp, rag, ragdb, chroma, tools, agent, web, energy, mail, vault, storage, markdown, dom, util…)
 sidebar/                         interface de chat (barre latérale, popup, onglet)
 options/                         page de paramètres
+welcome/                         page d'accueil ouverte à l'installation (données transmises) ; PRIVACY.md : même texte pour AMO
 content/extract.js               script injecté à la demande (texte d'une page)
 lib/redact.js · history.js · assistants.js · context.js · energylog.js · backup.js · backupdata.js
                                  masquage, historique, prompts/assistants, longues conversations, bilan énergie, sauvegarde
@@ -157,6 +158,9 @@ Fonctions v1.7 :
 - [ ] Serveur MCP protégé par OAuth réel (ex. un serveur de démonstration du fournisseur) : « Se connecter » ouvre la fenêtre du service, retour automatique, outils listés ; « Se déconnecter » efface les jetons.
 - [ ] Assistant confidentiel avec Ollama local : badge « 🔒 Local » ; avec un fournisseur distant : envoi bloqué.
 
+Fonctions v1.9 :
+- [ ] Installation du xpi (première fois) : l'onglet « Bienvenue » s'ouvre après la fenêtre de Firefox ; « Ouvrir le chat » ouvre la barre latérale ; une mise à jour ne le rouvre pas.
+
 Fonctions v1.8 :
 - [ ] « Exporter » → Word (.docx) sous une réponse : le fichier s'ouvre dans Microsoft Word sans message de réparation (titres, listes, tableau, lien) ; idem .odt dans LibreOffice.
 - [ ] Mot de passe principal défini, Firefox redémarré : l'historique affiche « 🔒 verrouillé » ; après déverrouillage, la dernière conversation réapparaît.
@@ -182,4 +186,5 @@ Reporter le résultat dans le `tasks.md` de la feature (« vérifié manuellemen
 - WebDriver et les pages `moz-extension://` : depuis Firefox 138, geckodriver doit être lancé avec `--allow-system-access` (fait par `firefox/webdriver.mjs`), et la navigation vers ces pages se fait depuis une page de l'extension (pas de `goto` direct).
 - Chiffrement au repos (feature 031) : `saveConversation` est asynchrone (chiffrement) ; dans les tests de la barre latérale, attendre `app.flush()` avant de relire le stockage. Les champs chiffrés de la base documentaire le sont **hors** des transactions IndexedDB (une attente non-IndexedDB dans une transaction la termine).
 - `scripting.executeScript({ files })` : chemins **absolus** (`/content/extract.js`) — Firefox résout un chemin relatif par rapport à la page appelante.
+- `data_collection_permissions` du manifeste : toute catégorie ajoutée ou retirée doit l'être aussi dans `welcome/welcome.html` et `PRIVACY.md` (le test `tests/welcome.test.js` échoue sinon). Sur addons.mozilla.org, coller `PRIVACY.md` comme politique de confidentialité.
 - L'identifiant `browser_specific_settings.gecko.id` du projet est `hds-support@proton.me` (l'exemple `ai-chat-sidebar@example.com`, déjà pris sur addons.mozilla.org, est refusé par la CI). La variable de dépôt `AMO_ADDON_ID` est prioritaire si elle existe. Ne jamais changer un identifiant après une première signature ; les tests Firefox lisent l'identifiant dans le manifeste.

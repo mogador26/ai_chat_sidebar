@@ -37,6 +37,7 @@ Constitution : [`.specify/memory/constitution.md`](../.specify/memory/constituti
 | [031-chiffrement-au-repos](031-chiffrement-au-repos/spec.md) | Conversations, termes masqués et base documentaire chiffrés au repos | Implémentée |
 | [032-export-documents](032-export-documents/spec.md) | Export d'une réponse ou d'une conversation en .odt / .docx | Implémentée (ouverture dans Microsoft Word à vérifier manuellement) |
 | [033-pages-capturees-a-jour](033-pages-capturees-a-jour/spec.md) | Pages capturées à jour : date, vérification, mise à jour | Implémentée |
+| [034-page-accueil](034-page-accueil/spec.md) | Page d'accueil à l'installation : données transmises et pourquoi | Implémentée |
 
 Ces specs sont rédigées après coup : elles décrivent le comportement vérifié par les tests. Les points marqués *non vérifié automatiquement* ou `[À CLARIFIER]` restent ouverts.
 Pour les prochaines évolutions, suivre la méthode décrite dans [`AGENTS.md`](../AGENTS.md) §4 (indépendante de l'outil) : `.specify/scripts/bash/create-new-feature.sh "Titre"`, puis spec → plan → tasks à partir des modèles de `.specify/templates/`. Les outils intégrant Spec Kit peuvent utiliser leurs commandes `speckit.*`, facultatives.
