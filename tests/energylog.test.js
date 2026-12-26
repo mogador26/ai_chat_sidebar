@@ -37,8 +37,8 @@ test("synthèse : aujourd'hui, 7 jours, mois, total = somme des enregistrements 
   assert.deepEqual(s.days30.at(-1), { day: "2026-12-11", wh: 5 });
   assert.equal(s.days30[0].day, "2026-11-12");
   const csv = logToCsv(log);
-  assert.equal(csv.split("\n")[0], "jour;fournisseur et modèle;réponses;Wh;g CO2e;tokens");
-  assert.match(csv, /^2026-12-11;Mock · m1;1;1;0,5;100$/m);
+  assert.equal(csv.split("\n")[0], "jour;fournisseur et modèle;réponses;Wh;g CO2e;tokens;€");
+  assert.match(csv, /^2026-12-11;Mock · m1;1;1;0,5;100;$/m);
 });
 
 // ---- Feature 029 : budget mensuel et modèle plus léger ----------------------------------------------------
@@ -74,4 +74,39 @@ test("modèle plus léger : seulement pour une question simple, modèle ≥ 4 fo
   assert.equal(lighterModel({ model: "llama-3.3-70b-instruct", models, question: "Météo ?", usedTools: true, sizeOf: modelSize }), null, "outils utilisés");
   assert.equal(lighterModel({ model: "llama-3.1-8b-instruct", models, question: "Bonjour", sizeOf: modelSize }), null, "déjà petit");
   assert.equal(lighterModel({ model: "modele-inconnu", models, question: "Bonjour", sizeOf: modelSize }), null, "taille inconnue");
+});
+
+// ---- Feature 040 : coût en euros -------------------------------------------------------------------------
+
+import { monthEur, newCostAlerts } from "../lib/energylog.js";
+import { priceFor, costOf, cleanPrices, parsePrice, formatEur } from "../lib/cost.js";
+
+test("coût : tarif par modèle ou « * », tokens de l'API sinon estimés, formatage", () => {
+  const p = { prices: [{ model: "*", in: "0,10", out: "0,40" }, { model: "Gros", in: 2, out: 8 }, { model: "", in: "", out: "" }] };
+  assert.deepEqual(cleanPrices(p.prices), [{ model: "*", in: 0.1, out: 0.4 }, { model: "Gros", in: 2, out: 8 }]);
+  assert.deepEqual(priceFor(p, "gros"), { model: "Gros", in: 2, out: 8 });
+  assert.deepEqual(priceFor(p, "petit"), { model: "*", in: 0.1, out: 0.4 });
+  assert.equal(priceFor({ prices: [] }, "x"), null);
+  assert.equal(parsePrice("abc"), null);
+  const exact = costOf([{ usage: { inputTokens: 1_000_000, outputTokens: 500_000 } }], { in: 2, out: 8 });
+  assert.deepEqual(exact, { eur: 6, estimated: false, inputTokens: 1_000_000, outputTokens: 500_000 });
+  const guess = costOf([{ usage: null, inputChars: 4000, chars: 400 }, { usage: { inputTokens: 10, outputTokens: 5 } }], { in: 1, out: 1 });
+  assert.equal(guess.estimated, true);
+  assert.equal(guess.inputTokens, 1010);
+  assert.equal(guess.outputTokens, 105);
+  assert.equal(formatEur(0.0021), "0,0021 €");
+  assert.equal(formatEur(1.256), "1,26 €");
+});
+
+test("coût : journal (avec ou sans énergie), mois, alertes du budget en euros, CSV", () => {
+  const now = new Date(2026, 11, 26, 12);
+  let log = addToLog({ version: 1, days: {} }, { providerName: "P", model: "m", wh: { mid: 1 }, g: { mid: 1 }, tokens: 10, eur: 0.6 }, now);
+  log = addToLog(log, { providerName: "P", model: "m", eur: 0.3 }, now); // indicateur énergie masqué
+  assert.deepEqual(log.days["2026-12-26"]["P · m"], { n: 2, wh: 1, g: 1, tokens: 10, eur: 0.9 });
+  assert.equal(monthEur(log, now), 0.9);
+  const a = newCostAlerts(log, 1, now);
+  assert.deepEqual(a.alerts, [0.8]);
+  assert.deepEqual(newCostAlerts(a.log, 1, now).alerts, [], "une seule alerte par seuil et par mois");
+  assert.equal(summarizeLog(log, now).month.eur, 0.9);
+  assert.match(logToCsv(log), /^2026-12-26;P · m;2;1;1;10;0,9$/m);
 });

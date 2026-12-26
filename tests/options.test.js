@@ -944,3 +944,114 @@ test("options : pages capturées — date, vérification (inchangée / modifiée
     globalThis.fetch = origFetch;
   }
 });
+
+// ---- v1.10 ------------------------------------------------------------------------------------------------
+
+test("options : stratégie de l'organisation → bandeau, fournisseur fourni, ajout hors liste refusé, réglages verrouillés", async () => {
+  globalThis.__AICHAT_POLICY__ = {
+    message: "Charte d'usage de l'IA : intranet/charte",
+    providers: [{ id: "albert", name: "Albert", baseUrl: "https://albert.example/v1" }],
+    allowedProviderUrls: ["https://albert.example/"],
+    maxRetentionDays: 90,
+    redactMode: "ask",
+    disableWebSearch: true,
+    sendLog: true,
+    bidon: 1,
+  };
+  try {
+    await boot();
+    const banner = $(".policy-banner");
+    assert.ok(banner);
+    assert.match(banner.textContent, /Charte d'usage/);
+    assert.match(banner.textContent, /Fournisseurs fournis : Albert/);
+    const card = $$(".card[data-id]").find((c) => /Albert/.test(c.textContent));
+    assert.match(card.textContent, /fourni par votre organisation/);
+    assert.ok(!byText("button", "Supprimer", card), "fournisseur fourni non supprimable");
+    // Ajout d'un fournisseur hors liste : refusé, aucune permission demandée
+    byText("button", "Ajouter un fournisseur").click();
+    const form = "[data-form=provider]";
+    set(fieldInput(form, "URL de base"), "https://autre.example/v1");
+    byText("button", "Enregistrer", $(form)).click();
+    assert.match(flashText($(form)), /Enregistrement refusé : adresse non autorisée/);
+    assert.equal(permCalls.length, 0);
+    // Formulaire du fournisseur fourni : adresse verrouillée, clé modifiable
+    const app = await init();
+    await app.show("providers");
+    byText("button", "Modifier", $$(".card[data-id]").find((c) => /Albert/.test(c.textContent))).click();
+    assert.equal(fieldInput(form, "URL de base").disabled, true);
+    assert.equal(fieldInput(form, "Nom").disabled, true);
+    // Général : conservation, masquage, recherche web, journal
+    await app.show("general");
+    const retention = $("select[aria-label='Durée de conservation des conversations']");
+    assert.equal(retention.value, "90");
+    assert.ok([...retention.options].find((o) => o.value === "0").disabled);
+    assert.ok([...retention.options].find((o) => o.value === "180").disabled);
+    assert.ok(!$$("select option").find((o) => o.value === "off" && /Ne pas contrôler/.test(o.textContent)) || $$("select option").find((o) => o.value === "off" && /Ne pas contrôler/.test(o.textContent)).disabled);
+    const webOn = byText("label.check", "Activer la recherche web").querySelector("input");
+    assert.equal(webOn.disabled, true);
+    const logOn = byText("label.check", "Tenir un journal des envois").querySelector("input");
+    assert.ok(logOn.checked && logOn.disabled);
+    assert.match($("#app").textContent, /imposé par votre organisation/);
+    // Rien de la stratégie n'est enregistré
+    const raw = await store.loadConfig({ policy: false });
+    assert.equal(raw.settings.retentionDays, 0);
+    assert.equal(raw.providers.length, 0);
+  } finally {
+    delete globalThis.__AICHAT_POLICY__;
+  }
+});
+
+test("options : tarifs d'un fournisseur (€ / million de tokens) enregistrés ; budget en euros", async () => {
+  await boot();
+  byText("button", "Ajouter un fournisseur").click();
+  const form = "[data-form=provider]";
+  set(fieldInput(form, "URL de base"), "http://localhost:11434/v1");
+  byText("button", "+ Ajouter un tarif", $(form)).click();
+  byText("button", "+ Ajouter un tarif", $(form)).click();
+  const rows = $$(`${form} .price-row`);
+  set(rows[0].querySelectorAll("input")[1], "0,15");
+  set(rows[0].querySelectorAll("input")[2], "0,60");
+  set(rows[1].querySelectorAll("input")[0], "gros-modele");
+  set(rows[1].querySelectorAll("input")[1], "2");
+  set(rows[1].querySelectorAll("input")[2], "8");
+  byText("button", "Enregistrer", $(form)).click();
+  await waitFor(async () => (await store.loadConfig()).providers.length === 1, { label: "fournisseur" });
+  assert.deepEqual((await store.loadConfig()).providers[0].prices, [
+    { model: "*", in: 0.15, out: 0.6 },
+    { model: "gros-modele", in: 2, out: 8 },
+  ]);
+  await waitFor(() => /💶 tarifs/.test($("#app").textContent), { label: "badge" });
+  const app = await init();
+  await app.show("energy");
+  set($("input[aria-label='Budget mensuel en euros']"), "12,5");
+  await waitFor(async () => (await store.loadConfig()).settings.costBudgetEur === 12.5, { label: "budget" });
+});
+
+test("options : journal des envois (activation, liste, effacement) ; assistant « documents uniquement » ; variables détectées", async () => {
+  const app = await boot("#general");
+  const logOn = byText("label.check", "Tenir un journal des envois").querySelector("input");
+  logOn.checked = true;
+  logOn.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await waitFor(async () => (await store.loadConfig()).settings.sendLog === true, { label: "activé" });
+  await store.appendSendLog({ at: Date.now(), provider: "Albert", host: "albert.example", model: "m", tools: ["rag_search"], redacted: 1, sources: 2 });
+  await app.show("general");
+  await waitFor(() => /1 envoi\(s\) enregistré\(s\)/.test($("#app").textContent), { label: "liste" });
+  assert.match($("table.sendlog tbody").textContent, /Albert · m.*rag_search/s);
+  const clearBtn = byText("button", "Effacer le journal");
+  clearBtn.click();
+  clearBtn.click();
+  await waitFor(async () => (await store.loadSendLog()).length === 0, { label: "effacé" });
+
+  await app.show("assistants");
+  byText("button", "Nouvel assistant").click();
+  const sel = await waitFor(() => $("select[aria-label='Répondre uniquement à partir des documents']"), { label: "formulaire assistant" });
+  set(fieldInput("[data-form=assistant]", "Nom"), "Juriste");
+  set(sel, "on");
+  byText("button", "Enregistrer", $("[data-form=assistant]")).click();
+  await waitFor(async () => (await store.loadConfig()).settings.assistants?.[0]?.ragStrict === true, { label: "assistant" });
+
+  byText("button", "Nouveau prompt").click();
+  const ta = fieldInput("[data-form=prompt]", "Texte du prompt");
+  set(ta, "Écris à {destinataire} sur un ton {ton:formel|amical}.");
+  assert.match($("[data-form=prompt]").textContent, /Formulaire à l'insertion : destinataire · ton \(choix : formel, amical\)/);
+});

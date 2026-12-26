@@ -12,7 +12,7 @@
   --accent-soft: #ece9ff;
   --danger: #c62828;
   --danger-soft: #fdeaea;
-  --ok: #1b7f3b;
+  --ok: #176f36; /* contraste ≥ 4,5:1 sur --ok-soft (badges) */
   --ok-soft: #e6f5ea;
   --warn: #9a5b00;
   --warn-soft: #fff3df;

@@ -1473,3 +1473,122 @@ test("sidebar : coffre verrouillé → historique « 🔒 verrouillé », derni�
   }
 });
 const ui_panel = () => document.querySelector("#panel, .panel, [aria-label=Historique]")?.textContent ?? document.body.textContent;
+
+// ---- v1.10 : stratégie (035), documents uniquement (036), journal (037), variables (038), tableaux (039), coût (040)
+
+test("sidebar : fournisseur bloqué par l'organisation → ⛔ dans la liste, rien n'est envoyé", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "ne doit pas répondre"));
+  globalThis.__AICHAT_POLICY__ = { allowedProviderUrls: ["https://albert.example/"], message: "Charte" };
+  try {
+    const app = await boot({ llm });
+    assert.match($("#provider option").textContent, /^⛔ Mock/);
+    submit(app, "Bonjour");
+    await waitFor(() => /bloqué par votre organisation/.test(document.body.textContent), { label: "refus" });
+    assert.equal(llm.requests.length, 0);
+    assert.equal(app.state.conv?.messages.length ?? 0, 0);
+  } finally {
+    delete globalThis.__AICHAT_POLICY__;
+    await llm.close();
+  }
+});
+
+test("sidebar : documents uniquement → refus local sans source, phrases non citées signalées, conservé à la réouverture", async () => {
+  const ragdb = await import("../lib/ragdb.js");
+  const llm = await llmServer(async (body, n, s) => text(s, "Les plaquettes se changent tous les 20 000 km [1]. Il faut aussi purger le liquide de frein tous les deux ans."));
+  const col = await ragdb.createCollection("Garage");
+  await ragdb.addDocument(col.id, { name: "freins.md", text: "Les plaquettes de frein se changent tous les 20 000 km environ." });
+  try {
+    const app = await boot({ llm, settings: { ragCollectionIds: [col.id], ragStrict: true, toolsEnabled: false } });
+    submit(app, "Quelle est la capitale du Pérou ?");
+    await waitFor(() => !app.state.running && /Je ne trouve pas d'information sur ce sujet dans vos documents \(« Garage »\)/.test(lastAssistantText()), { label: "refus local" });
+    assert.equal(llm.requests.length, 0, "aucun appel au modèle");
+    assert.match($(".grounding").textContent, /n'a pas été envoyée au modèle/);
+    submit(app, "Quand changer les plaquettes ?");
+    await waitFor(() => !app.state.running && $$(".grounding.warn").length === 1, { label: "signalement" });
+    assert.match(llm.requests[0].messages[0].content, /MODE DOCUMENTS UNIQUEMENT/);
+    assert.match($(".grounding.warn summary").textContent, /1 phrase sans source/);
+    assert.match($(".grounding.warn li").textContent, /purger le liquide/);
+    await app.flush();
+    installDom();
+    const again = await init();
+    lastApp = again;
+    await waitFor(() => $(".grounding.warn"), { label: "signalement restauré" });
+  } finally {
+    await ragdb.deleteCollection(col.id);
+    await llm.close();
+  }
+});
+
+test("sidebar : coût affiché et journal des envois (métadonnées seulement)", async () => {
+  const llm = await llmServer(async (body, n, s) => {
+    text(s, "Réponse courte.");
+    s.send({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 200 } });
+  });
+  try {
+    const app = await boot({ llm, settings: { sendLog: true, costBudgetEur: 0.002 } });
+    const cfg = await store.loadConfig();
+    await store.saveProviders(cfg.providers.map((p) => ({ ...p, prices: [{ model: "*", in: "1", out: "5" }] })));
+    app.state.cfg = await store.loadConfig();
+    submit(app, "Question CONFIDENTIELLE-XYZ");
+    await waitFor(() => !app.state.running && $(".cost"), { label: "coût" });
+    assert.match($(".cost").textContent, /💶 ≈ 0,002 €/);
+    await waitFor(() => /Budget mensuel : 100 % atteints/.test(document.body.textContent), { label: "alerte budget €" });
+    const log = await waitFor(async () => (await store.loadSendLog()).length === 1 && (await store.loadSendLog()), { label: "journal" });
+    const entries = await log;
+    assert.equal(entries[0].provider, "Mock");
+    assert.equal(entries[0].model, "m1");
+    assert.equal(entries[0].outcome, "ok");
+    assert.equal(entries[0].eur, 0.002);
+    assert.ok(entries[0].tokensIn > 0);
+    assert.ok(!JSON.stringify(entries).includes("CONFIDENTIELLE"), "aucun contenu dans le journal");
+  } finally {
+    await store.clearSendLog();
+    await llm.close();
+  }
+});
+
+test("sidebar : prompt à variables → formulaire, insertion pour relecture ; Échap annule", async () => {
+  const prompts = [{ id: "pr_c", name: "courrier", title: "Courrier", text: "Écris à {destinataire} un courrier {ton:formel|amical} sur {objet=les congés}." }];
+  const app = await boot({ settings: { userPrompts: prompts } });
+  app.ui.input.value = "/courrier";
+  app.ui.input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitFor(() => $(".prompt-form"), { label: "formulaire" });
+  assert.equal(document.activeElement, $("#pv-0"));
+  assert.deepEqual($$(".prompt-form label").map((l) => l.textContent), ["destinataire", "ton", "objet"]);
+  assert.equal($("#pv-2").value, "les congés");
+  $("#pv-0").value = "Mme Durand";
+  $("#pv-1").value = "amical";
+  $(".prompt-form").requestSubmit();
+  assert.equal(app.ui.input.value, "Écris à Mme Durand un courrier amical sur les congés.");
+  assert.equal($(".prompt-form"), null);
+  app.ui.input.value = "/courrier";
+  app.ui.input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitFor(() => $(".prompt-form"), { label: "formulaire 2" });
+  $("#pv-0").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal($(".prompt-form"), null);
+  assert.equal(document.activeElement, app.ui.input);
+});
+
+test("sidebar : tableau d'une réponse → CSV, ODS, XLSX (fichier relu)", async () => {
+  const llm = await llmServer(async (body, n, s) => text(s, "Comparatif :\n\n| Pièce | Prix |\n|---|---|\n| Plaquettes | 42,50 |\n| Disques | 1 200 |\n"));
+  const blobs = [];
+  const orig = URL.createObjectURL;
+  URL.createObjectURL = (b) => (blobs.push(b), "blob:test");
+  const { extractDocument } = await import("../lib/docextract.js");
+  try {
+    const app = await boot({ llm });
+    submit(app, "Compare");
+    await waitFor(() => !app.state.running && $(".table-tools"), { label: "outils de tableau" });
+    assert.deepEqual($$(".table-tools button").map((b) => b.textContent), ["CSV", "ODS", "XLSX"]);
+    $$(".table-tools button")[0].click();
+    $$(".table-tools button")[2].click();
+    await waitFor(() => blobs.length === 2, { label: "fichiers" });
+    const csv = new TextDecoder().decode(await blobs[0].arrayBuffer());
+    assert.match(csv, /Plaquettes;42,5\r\nDisques;1200/);
+    const x = await extractDocument({ name: "t.xlsx", bytes: new Uint8Array(await blobs[1].arrayBuffer()) });
+    assert.match(x.text, /Plaquettes/);
+  } finally {
+    URL.createObjectURL = orig;
+    await llm.close();
+  }
+});

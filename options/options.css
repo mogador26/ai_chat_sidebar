@@ -87,3 +87,11 @@ table.docs .url { font-size: 0.85em; color: var(--muted); word-break: break-all;
 .page-check.changed { color: var(--warn, #9a6700); font-weight: 600; }
 .page-check.error { color: var(--danger, #b42318); }
 table.docs td:last-child { white-space: nowrap; }
+
+/* v1.10 : stratégie de l'organisation (035), tarifs (040), journal (037) */
+.policy-banner { border-left: 4px solid var(--accent); }
+.policy-banner ul { margin: 6px 0; padding-left: 1.2em; }
+.price-rows { display: grid; gap: 4px; }
+.price-row { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 4px; align-items: center; }
+.table-scroll { overflow-x: auto; }
+table.sendlog td { font-size: 0.85em; }

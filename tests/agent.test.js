@@ -456,3 +456,68 @@ test("sécurité : web_fetch demande toujours confirmation, même s'il figure da
     await llm.close();
   }
 });
+
+// ---- Feature 036 : documents uniquement ; feature 040 : coût ------------------------------------------------
+
+const ragHits = [{ collectionId: "c1", collectionName: "Garage", docId: "d1", docName: "guide.pdf", text: "Les plaquettes de frein se changent tous les 20 000 km.", score: 1 }];
+
+test("documents uniquement : sans extrait pertinent, refus local sans appel au modèle", async () => {
+  const { llm, reg, provider, settings } = await setup(() => [textEv("ne doit pas être appelé")]);
+  try {
+    const messages = [{ role: "user", content: "Quelle est la capitale du Pérou ?" }];
+    const c = collect();
+    await runAgent({ provider, model: "m", messages, settings, registry: reg, emit: c.emit, retrieve: async () => ({ results: ragHits, warnings: [] }), strict: { collectionNames: ["Garage"] } });
+    assert.equal(llm.requests.length, 0);
+    assert.match(messages.at(-1).content, /^Je ne trouve pas d'information sur ce sujet dans vos documents \(« Garage »\)/);
+    assert.deepEqual(messages.at(-1).grounding, { strict: true, noSource: true });
+    assert.deepEqual(c.types().filter((t) => t !== "text"), ["assistant-start", "assistant-end", "done"]);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("documents uniquement : consigne, outils documentaires seuls, phrases non citées signalées ; coût calculé", async () => {
+  const { llm, reg, provider, settings } = await setup(() => [
+    textEv("Les plaquettes se changent tous les 20 000 km [1]. Pensez aussi à vérifier le liquide de frein chaque année."),
+    { choices: [], usage: { prompt_tokens: 2000, completion_tokens: 100 } },
+  ]);
+  try {
+    const messages = [{ role: "user", content: "Quand changer les plaquettes ?" }];
+    const c = collect();
+    await runAgent({
+      provider: { ...provider, name: "P", prices: [{ model: "*", in: "1", out: "10" }] }, model: "m", messages, settings, registry: reg, emit: c.emit,
+      retrieve: async () => ({ results: ragHits, warnings: [] }), strict: { collectionNames: ["Garage"] },
+    });
+    const req = llm.requests[0];
+    assert.match(req.messages[0].content, /MODE DOCUMENTS UNIQUEMENT/);
+    assert.match(req.messages[0].content, /guide\.pdf/);
+    assert.equal(req.tools, undefined, "outils MCP non proposés en mode documents uniquement");
+    const g = c.events.find((e) => e.type === "grounding");
+    assert.deepEqual(g.grounding.uncited, ["Pensez aussi à vérifier le liquide de frein chaque année."]);
+    assert.equal(messages.at(-1).grounding, g.grounding);
+    const energy = c.events.find((e) => e.type === "energy");
+    assert.equal(energy.report.eur, (2000 * 1 + 100 * 10) / 1e6);
+    assert.equal(energy.report.eurEstimated, false);
+    assert.equal(messages.at(-1).cost.eur, 0.003);
+  } finally {
+    await llm.close();
+  }
+});
+
+test("coût : émis seul quand l'indicateur énergie est masqué ; aucun coût sans tarif", async () => {
+  const { llm, reg, provider } = await setup(() => [textEv("Bonjour.")]);
+  try {
+    const c = collect();
+    const settings = { ...DEFAULT_SETTINGS, showEnergy: false };
+    await runAgent({ provider: { ...provider, name: "P", prices: [{ model: "m", in: 1, out: 1 }] }, model: "m", messages: [{ role: "user", content: "Salut" }], settings, registry: reg, emit: c.emit });
+    const cost = c.events.find((e) => e.type === "cost");
+    assert.equal(cost.cost.estimated, true);
+    assert.equal(cost.providerName, "P");
+    assert.ok(!c.types().includes("energy"));
+    const c2 = collect();
+    await runAgent({ provider, model: "m", messages: [{ role: "user", content: "Salut" }], settings, registry: reg, emit: c2.emit });
+    assert.ok(!c2.types().includes("cost"));
+  } finally {
+    await llm.close();
+  }
+});

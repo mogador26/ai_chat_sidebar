@@ -1,0 +1,18 @@
+{
+  "policies": {
+    "3rdparty": {
+      "Extensions": {
+        "hds-support@proton.me": {
+          "message": "Charte d'usage de l'IA : https://intranet.exemple.gouv.fr/charte-ia",
+          "providers": [{ "id": "albert", "name": "Albert", "type": "openai", "baseUrl": "https://albert.api.etalab.gouv.fr/v1" }],
+          "allowedProviderUrls": ["https://albert.api.etalab.gouv.fr/", "http://localhost:11434/"],
+          "allowedWebEngines": ["searxng"],
+          "allowedMcpUrls": ["https://mcp.intranet.exemple.gouv.fr/"],
+          "maxRetentionDays": 90,
+          "redactMode": "ask",
+          "sendLog": true
+        }
+      }
+    }
+  }
+}

@@ -22,11 +22,16 @@ Chat avec des LLM dans la barre latérale de Firefox, avec **outils MCP**, **RAG
 - **Modifier une question et relancer** : la suite est conservée comme version, consultable avec « ‹ 1/2 › ».
 - **Historique** : recherche dans le contenu des conversations (sans accents ni casse, avec extrait), export **Markdown** d'une conversation, export **JSON** de toutes. **Durée de conservation** réglable (Paramètres → Général : illimitée, 7 jours… 1 an) : les conversations plus anciennes sont supprimées à l'ouverture.
 - **Export en document** : « Exporter » sous chaque réponse, ou sur une conversation de l'historique → **OpenDocument (.odt)** ou **Word (.docx)**, avec titres, listes, tableaux, code, liens et sources citées ; fichier produit localement, sans bibliothèque ni envoi.
-- **Prompts personnels** : tapez `/` dans la saisie pour insérer un prompt enregistré ; variables `{saisie}`, `{date}`, `{heure}`, `{page}`, `{sélection}` (la page ou la sélection est jointe). Le texte est inséré, jamais envoyé seul.
+- **Tableaux vers tableur** : sous chaque tableau d'une réponse, « Tableau → CSV · ODS · XLSX » (nombres reconnus, aucune formule créée).
+- **Prompts personnels** : tapez `/` dans la saisie pour insérer un prompt enregistré ; variables `{saisie}`, `{date}`, `{heure}`, `{page}`, `{sélection}` (la page ou la sélection est jointe). **Prompts à variables** : `{destinataire}`, `{ton=courtois}` (valeur par défaut), `{ton:formel|amical}` (liste), `{contexte+}` (plusieurs lignes) ouvrent un petit formulaire avant l'insertion. Le texte est inséré, jamais envoyé seul.
 - **Assistants** : prompt système, fournisseur et modèle, collections documentaires, recherche web et serveurs MCP regroupés par usage (« Juriste », « Rédaction »…), choisis en un clic en haut du chat.
 - **Longues conversations** : compteur de tokens (taille envoyée / limite du modèle) ; près de la limite, les anciens échanges sont résumés par le même fournisseur au lieu de provoquer une erreur — l'historique affiché reste complet.
 - **Sauvegarde chiffrée** : un fichier `.aichat-backup` (AES-256-GCM, phrase de passe) avec configuration et clés, prompts et assistants, conversations, collections avec embeddings et bilan énergie, pour changer de poste ou de profil.
 - **Bilan énergie cumulé** : Paramètres → Énergie (aujourd'hui, 7 jours, mois, total, par modèle, 30 derniers jours, export CSV), **budget mensuel** avec alertes à 80 % et 100 %, suggestion d'un modèle plus léger pour les questions simples (appliquée seulement si vous cliquez).
+- **Coût en euros** : saisissez les tarifs de vos modèles (€ par million de tokens, dans chaque fournisseur) ; le coût s'affiche sous chaque réponse (« 💶 ≈ 0,002 € »), dans le bilan (jour, semaine, mois, par modèle, CSV), avec un **budget mensuel en euros** et ses alertes.
+- **Documents uniquement** : panneau Outils (ou par assistant) → « Répondre uniquement à partir des documents » : sans extrait pertinent, la question n'est pas envoyée et l'assistant le dit ; sinon le modèle doit citer `[n]` et les phrases sans source sont signalées sous la réponse.
+- **Journal des envois** : Paramètres → Général → « Journal des envois » : date, fournisseur, modèle, taille, données masquées, outils, sources, résultat, énergie et coût de chaque question — **jamais le contenu** ; chiffré, soumis à la durée de conservation, exportable en CSV (registre RGPD, audit).
+- **Configuration imposée par l'organisation** : un administrateur peut fixer par les **stratégies d'entreprise de Firefox** (`policies.json`, GPO, Intune) les fournisseurs autorisés ou fournis, le mode confidentiel, la recherche web, les serveurs MCP, la durée de conservation maximale, le contrôle des données sensibles et le journal des envois. Voir [INSTALL.md](INSTALL.md#8-déploiement-en-organisation).
 - **Transparence** : à l'installation, une page d'accueil explique les catégories de données annoncées par Firefox (ce qui est envoyé, à qui, quand) ; elle reste accessible depuis Paramètres → Général. Voir aussi [`PRIVACY.md`](PRIVACY.md).
 - **Accessibilité** : navigation complète au clavier, compatible lecteurs d'écran ; audit automatique axe-core (WCAG 2.1 AA) en CI.
 
@@ -187,6 +192,11 @@ lib/chroma.js            import ChromaDB (lecteur SQLite intégré, export JSON)
 lib/rag.js, ragdb.js     découpage, BM25, cosinus, RRF ; stockage IndexedDB (champs texte chiffrés)
 lib/docwriter.js         export .odt / .docx (Markdown → XML → ZIP, sans bibliothèque)
 lib/pagerefresh.js       pages capturées à jour (relecture, comparaison, remplacement)
+lib/policy.js            stratégie de l'organisation (storage.managed ← policies.json)
+lib/grounding.js         documents uniquement (pertinence, consigne, contrôle des citations)
+lib/sendlog.js           journal des envois (métadonnées, CSV)
+lib/sheetwriter.js       tableaux vers CSV / ODS / XLSX
+lib/cost.js              coût en euros d'après les tarifs saisis
 lib/markdown.js, dom.js  rendu sûr, helpers DOM
 sidebar/                 interface de chat
 options/                 paramètres

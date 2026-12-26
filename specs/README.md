@@ -38,6 +38,12 @@ Constitution : [`.specify/memory/constitution.md`](../.specify/memory/constituti
 | [032-export-documents](032-export-documents/spec.md) | Export d'une réponse ou d'une conversation en .odt / .docx | Implémentée (ouverture dans Microsoft Word à vérifier manuellement) |
 | [033-pages-capturees-a-jour](033-pages-capturees-a-jour/spec.md) | Pages capturées à jour : date, vérification, mise à jour | Implémentée |
 | [034-page-accueil](034-page-accueil/spec.md) | Page d'accueil à l'installation : données transmises et pourquoi | Implémentée |
+| [035-politique-organisation](035-politique-organisation/spec.md) | Configuration imposée par l'organisation (stratégies d'entreprise Firefox) | Implémentée |
+| [036-documents-uniquement](036-documents-uniquement/spec.md) | Mode « documents uniquement » : refus sans source, phrases non citées signalées | Implémentée |
+| [037-journal-des-envois](037-journal-des-envois/spec.md) | Journal local des envois (sans contenu), chiffré, export CSV | Implémentée |
+| [038-prompts-a-variables](038-prompts-a-variables/spec.md) | Prompts à variables : formulaire avant insertion | Implémentée |
+| [039-tableaux-vers-tableur](039-tableaux-vers-tableur/spec.md) | Export des tableaux d'une réponse en CSV, ODS, XLSX | Implémentée |
+| [040-cout-en-euros](040-cout-en-euros/spec.md) | Coût en euros par réponse, bilan et budget mensuel | Implémentée |
 
 Ces specs sont rédigées après coup : elles décrivent le comportement vérifié par les tests. Les points marqués *non vérifié automatiquement* ou `[À CLARIFIER]` restent ouverts.
 Pour les prochaines évolutions, suivre la méthode décrite dans [`AGENTS.md`](../AGENTS.md) §4 (indépendante de l'outil) : `.specify/scripts/bash/create-new-feature.sh "Titre"`, puis spec → plan → tasks à partir des modèles de `.specify/templates/`. Les outils intégrant Spec Kit peuvent utiliser leurs commandes `speckit.*`, facultatives.

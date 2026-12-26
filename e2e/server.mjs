@@ -18,6 +18,7 @@ let requests = [];
 
 const answers = {
   xss: '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>[clic](javascript:window.__xss=3) **texte sûr**',
+  table: "Comparatif des pièces :\n\n| Pièce | Prix |\n|---|---|\n| Plaquettes | 42,50 |\n| Disques | 1 200 |\n\nLes plaquettes se changent tous les 20 000 km [1]. Pensez aussi à vérifier le liquide de frein chaque année.",
   default: "Bonjour ! Voici une liste :\n\n- **premier** point\n- second point\n\n```js\nconsole.log(42);\n```",
 };
 
@@ -54,7 +55,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === "/mock/v1/chat/completions") {
         const last = JSON.parse(body).messages.filter((m) => m.role === "user").at(-1)?.content ?? "";
-        return sse(res, /xss/i.test(last) ? answers.xss : answers.default, { prompt_tokens: 12, completion_tokens: 480 });
+        return sse(res, /xss/i.test(last) ? answers.xss : /tableau/i.test(last) ? answers.table : answers.default, { prompt_tokens: 12, completion_tokens: 480 });
       }
       return json(res, { error: { message: "inconnu" } }, 404);
     }

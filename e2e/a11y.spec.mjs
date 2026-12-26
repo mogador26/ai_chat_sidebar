@@ -4,6 +4,8 @@ import { test, expect, seedProvider, ask } from "./fixtures.mjs";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 async function audit(page, label) {
+  // Contrastes mesurés hors transitions (une barre d'actions en cours d'apparition fausserait la mesure)
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const r = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   const summary = r.violations.map((v) => `${v.id} (${v.impact}) : ${v.help} — ${v.nodes.map((n) => n.target.join(" ")).slice(0, 4).join(" ; ")}`);
   expect(summary, `violations d'accessibilité : ${label}`).toEqual([]);
@@ -115,4 +117,56 @@ test("accessibilité (v1.9) : page d'accueil « Données transmises et confident
   await audit(page, "page d'accueil");
   await page.setViewportSize({ width: 360, height: 700 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
+test("accessibilité (v1.10) : documents uniquement, tableaux, coût, prompt à variables, stratégie et journal", async ({ page }) => {
+  await page.goto("/sidebar/sidebar.html");
+  await page.evaluate(async (mock) => {
+    const ragdb = await import("/lib/ragdb.js");
+    const col = await ragdb.createCollection("Garage");
+    await ragdb.addDocument(col.id, { name: "freins.md", text: "Les plaquettes de frein se changent tous les 20 000 km. Tableau des pièces et prix." });
+    localStorage.setItem(
+      "ext.local:providers",
+      JSON.stringify([{ id: "p_e2e", name: "Mock E2E", type: "openai", baseUrl: mock, token: "sk-e2e-secret-123", headers: {}, defaultModel: "llama-3.3-70b", models: [], enabled: true, prices: [{ model: "*", in: 1, out: 4 }] }])
+    );
+    localStorage.setItem(
+      "ext.local:settings",
+      JSON.stringify({ activeProviderId: "p_e2e", ragStrict: true, ragCollectionIds: [col.id], toolsEnabled: false, sendLog: true, userPrompts: [{ id: "pr_c", name: "courrier", title: "Courrier", text: "Écris à {destinataire} sur un ton {ton:formel|amical}.\n{contexte+}" }] })
+    );
+  }, "http://localhost:" + (process.env.E2E_PORT || 4173) + "/mock/v1");
+  await page.reload();
+  await expect(page.locator("#provider")).toHaveValue("p_e2e");
+  await ask(page, "Quelle est la capitale du Pérou ?");
+  await expect(page.locator(".grounding")).toContainText("n'a pas été envoyée");
+  await ask(page, "Donne un tableau des plaquettes");
+  await expect(page.locator(".table-tools")).toBeVisible();
+  await expect(page.locator(".cost")).toContainText("💶");
+  await page.locator(".grounding.warn summary").click();
+  await expect(page.locator(".grounding.warn li")).toContainText("liquide de frein");
+  await audit(page, "documents uniquement, tableau, coût");
+  const download = page.waitForEvent("download");
+  await page.locator(".table-tools button", { hasText: "XLSX" }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.xlsx$/);
+  await page.locator("#input").fill("/courrier");
+  await page.locator("#input").press("Enter");
+  await expect(page.locator(".prompt-form")).toBeVisible();
+  await expect(page.locator("#pv-0")).toBeFocused();
+  await audit(page, "formulaire de prompt à variables");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".prompt-form")).toHaveCount(0);
+  // Paramètres sous stratégie d'organisation, avec le journal des envois rempli
+  await page.addInitScript(() => {
+    window.__AICHAT_POLICY__ = { message: "Charte IA de l'organisation.", maxRetentionDays: 90, redactMode: "ask", sendLog: true, disableWebSearch: true, providers: [{ name: "Albert", baseUrl: "https://albert.example/v1" }] };
+  });
+  await page.goto("/options/options.html#general");
+  await expect(page.locator(".policy-banner")).toBeVisible();
+  await expect(page.locator("table.sendlog tbody tr")).toHaveCount(2);
+  await audit(page, "paramètres sous stratégie, journal des envois");
+  await page.locator("#tabs [data-tab=providers]").click();
+  await page.locator(".card", { hasText: "Mock E2E" }).getByRole("button", { name: "Modifier" }).click();
+  await expect(page.locator(".price-row")).toHaveCount(1);
+  await audit(page, "fournisseur : tarifs, carte fournie par l'organisation");
+  await page.locator("#tabs [data-tab=energy]").click();
+  await expect(page.locator("input[aria-label='Budget mensuel en euros']")).toBeVisible();
+  await audit(page, "énergie et coût");
 });

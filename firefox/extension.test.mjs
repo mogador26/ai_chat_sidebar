@@ -286,3 +286,43 @@ test("Firefox (v1.8) : conversation et base documentaire chiffrées au repos, ex
   assert.ok(r.found >= 1);
   for (const t of [r.odt, r.docx]) assert.match(t, /Titre\nun\ndeux\na \| b\n1 \| 2/);
 });
+
+test("Firefox (v1.10) : tableur relu, journal des envois chiffré, prompts à variables, stratégie lue sans erreur", async () => {
+  await extGoto("options/options.html#general");
+  const r = await s.run(`
+    const sw = await import("/lib/sheetwriter.js");
+    const dx = await import("/lib/docextract.js");
+    const store = await import("/lib/storage.js");
+    const { promptVariables } = await import("/lib/assistants.js");
+    const { readPolicy } = await import("/lib/policy.js");
+    const rows = [["Pièce", "Prix"], ["Plaquettes", "1 234,56"]];
+    const ods = (await dx.extractDocument({ name: "t.ods", bytes: sw.toOds(rows) })).text;
+    const xlsx = (await dx.extractDocument({ name: "t.xlsx", bytes: sw.toXlsx(rows) })).text;
+    await store.appendSendLog({ at: Date.now(), provider: "JOURNAL-FX", model: "m" });
+    const raw = JSON.stringify(await browser.storage.local.get("sendLog"));
+    const back = (await store.loadSendLog())[0].provider;
+    await store.clearSendLog();
+    const policy = await readPolicy(browser);
+    return { ods, xlsx, plain: raw.includes("JOURNAL-FX"), back, vars: promptVariables("{a} {b:x|y}").map((v) => v.kind), policy };`);
+  for (const t of [r.ods, r.xlsx]) assert.match(t, /Plaquettes/);
+  assert.equal(r.plain, false, "journal chiffré dans storage.local");
+  assert.equal(r.back, "JOURNAL-FX");
+  assert.deepEqual(r.vars, ["text", "select"]);
+  assert.equal(typeof r.policy, "object", "storage.managed sans stratégie : objet vide, pas d'erreur");
+});
+
+// Vérification réelle de la stratégie d'organisation (feature 035) : lancer avec FIREFOX_POLICY_CHECK=1 après avoir
+// copié firefox/policies.example.json dans le dossier « distribution » de Firefox (voir INSTALL.md, section 8).
+test("Firefox (v1.10) : stratégie d'entreprise transmise par policies.json (3rdparty)", { skip: !process.env.FIREFOX_POLICY_CHECK }, async () => {
+  await extGoto("options/options.html#general");
+  await s.waitFor(`return !!document.querySelector(".policy-banner");`, { label: "bandeau de la stratégie" });
+  const r = await s.run(`
+    const { readPolicy } = await import("/lib/policy.js");
+    const store = await import("/lib/storage.js");
+    const cfg = await store.loadConfig();
+    return { policy: await readPolicy(browser), retention: cfg.settings.retentionDays, banner: document.querySelector(".policy-banner").textContent, managed: cfg.providers.filter((p) => p.managed).map((p) => p.name) };`);
+  assert.equal(r.policy.maxRetentionDays, 90);
+  assert.equal(r.retention, 90);
+  assert.deepEqual(r.managed, ["Albert"]);
+  assert.match(r.banner, /Charte/);
+});

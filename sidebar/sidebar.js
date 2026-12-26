@@ -11,7 +11,9 @@ import { webOrigins } from "../lib/web.js";
 import { buildMailto, parseAddresses, suggestSubject, composeBody, MAILTO_SAFE_LENGTH } from "../lib/mail.js";
 import { lighterModel } from "../lib/energylog.js";
 import { estimateTokens, conversationTokens, contextWindow, planCompaction, buildView, summaryRequest, formatTokens } from "../lib/context.js";
-import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings } from "../lib/assistants.js";
+import { parseCommand, matchPrompts, expandPrompt, activeAssistant, effectiveSettings, promptVariables, fillPrompt } from "../lib/assistants.js";
+import { SHEET_TYPES, rowsFromTable } from "../lib/sheetwriter.js";
+import { formatEur } from "../lib/cost.js";
 import { searchConversations, toMarkdown, exportAll, fileName, download } from "../lib/history.js";
 import { findSensitive, redact, restoreMarkers, summarize as summarizeFindings, isLocalProvider, compileTerms } from "../lib/redact.js";
 import { DOC_TYPES, conversationBlocks, answerBlocks } from "../lib/docwriter.js";
@@ -139,7 +141,7 @@ export async function init() {
     if (document.activeElement === ui.model || !ui.modelCustom.hidden) return; // ne pas écraser un choix en cours
     const list = enabledProviders();
     clear(ui.provider);
-    for (const p of list) ui.provider.append(el("option", { value: p.id, text: p.name || p.baseUrl }));
+    for (const p of list) ui.provider.append(el("option", { value: p.id, text: `${p.blocked ? "⛔ " : ""}${p.name || p.baseUrl}`, title: p.blocked ? `Bloqué par votre organisation : ${p.blocked}` : "" }));
     const wanted = state.conv?.providerId ?? state.cfg.settings.activeProviderId;
     const active = list.find((p) => p.id === wanted) ?? list[0];
     if (active) ui.provider.value = active.id;
@@ -450,8 +452,20 @@ export async function init() {
 
   /** Contrôles avant envoi : assistant confidentiel (023), données sensibles (014/022). false = ne rien envoyer. */
   async function guardAndRedact(msg, text, provider) {
-    if (effectiveSettings(state.cfg.settings).localOnly && !isLocalProvider(provider)) {
-      notice(`L'assistant « ${activeAssistant(state.cfg.settings)?.name} » est confidentiel : choisissez un fournisseur local (Ollama, LM Studio… sur cet ordinateur ou le réseau privé). « ${provider.name} » est distant : rien n'a été envoyé.`, "warn");
+    const eff = effectiveSettings(state.cfg.settings);
+    if (provider.blocked) {
+      // Stratégie de l'organisation (feature 035)
+      notice(`« ${provider.name} » est bloqué par votre organisation (${provider.blocked}) : rien n'a été envoyé. Choisissez un autre fournisseur.`, "warn");
+      return false;
+    }
+    if (eff.localOnly && !isLocalProvider(provider)) {
+      const who = activeAssistant(state.cfg.settings) ? `L'assistant « ${activeAssistant(state.cfg.settings).name} » est confidentiel` : "Votre organisation impose le mode confidentiel";
+      notice(`${who} : choisissez un fournisseur local (Ollama, LM Studio… sur cet ordinateur ou le réseau privé). « ${provider.name} » est distant : rien n'a été envoyé.`, "warn");
+      return false;
+    }
+    if (eff.ragStrict && !eff.ragCollectionIds?.length) {
+      // Documents uniquement (feature 036) : sans collection, rien à consulter
+      notice("Mode « documents uniquement » : cochez au moins une collection dans le panneau Outils, ou désactivez ce mode. Rien n'a été envoyé.", "warn");
       return false;
     }
     if (state.askingRedaction) return false;
@@ -544,7 +558,9 @@ export async function init() {
     const actions = el("div", { class: "msg-actions" });
     const energySlot = el("div", { class: "energy-slot" });
     const sourcesSlot = el("div", { class: "sources-slot" });
-    const root = el("div", { class: "msg assistant empty" }, reasoningBox, body, calls, sourcesSlot, energySlot, actions);
+    const groundingSlot = el("div", { class: "grounding-slot" });
+    const costSlot = el("div", { class: "cost-slot" });
+    const root = el("div", { class: "msg assistant empty" }, reasoningBox, body, calls, sourcesSlot, groundingSlot, energySlot, costSlot, actions);
     ui.messages.append(root);
     let sources = null;
     let text = "";
@@ -563,6 +579,7 @@ export async function init() {
       body.replaceChildren(renderMarkdown(split.text, document));
       if (sources && !live) linkCitations(body, sources, sourcesSlot);
       if (!live) unmaskIn(body);
+      if (!live) addTableTools(body); // feature 039
       body.classList.toggle("typing", live && !!split.text);
       root.classList.toggle("empty", !split.text && !r && !calls.children.length);
       scrollDown();
@@ -596,6 +613,12 @@ export async function init() {
       setEnergy(report) {
         energySlot.replaceChildren(energyView(report));
       },
+      setCost(cost) {
+        costSlot.replaceChildren(cost ? costView(cost) : "");
+      },
+      setGrounding(g) {
+        groundingSlot.replaceChildren(g ? groundingView(g) : "");
+      },
       setSources(list) {
         sources = Array.isArray(list) && list.length ? list : null;
         sourcesSlot.replaceChildren(sources ? sourcesView(sources) : "");
@@ -609,6 +632,7 @@ export async function init() {
         }
         if (frame) caf(frame);
         paint();
+        if (msg?.grounding) groundingSlot.replaceChildren(groundingView(msg.grounding)); // refus local (feature 036)
         actions.append(
           el("button", { class: "btn small", type: "button", title: "Copier la réponse", onclick: () => copyText(view.text) }, icon("copy", 13), "Copier"),
           el("button", { class: "btn small mail-btn", type: "button", title: "Envoyer cette réponse par e-mail", onclick: () => toggleMailForm(view, msg) }, icon("mail", 13), "E-mail"),
@@ -826,6 +850,62 @@ export async function init() {
     return node;
   }
 
+  // ---- Coût (feature 040), citations (feature 036), tableaux (feature 039) --------------------------------
+
+  function costView(c) {
+    const all = (state.conv?.messages ?? []).map((m) => m.cost?.eur).filter(Number.isFinite);
+    const total = all.reduce((a, b) => a + b, 0);
+    return el(
+      "p",
+      { class: "cost", title: `${c.inputTokens.toLocaleString("fr-FR")} tokens envoyés, ${c.outputTokens.toLocaleString("fr-FR")} générés${c.estimated ? " (en partie estimés d'après la longueur du texte)" : ""}, selon les tarifs saisis pour ce fournisseur.` },
+      `💶 ≈ ${formatEur(c.eur)}${c.estimated ? " (estimé)" : ""}${all.length > 1 ? ` · conversation ≈ ${formatEur(total)}` : ""}`
+    );
+  }
+
+  function groundingView(g) {
+    if (g.noSource) return el("p", { class: "grounding ok" }, "📚 Mode documents uniquement : aucun extrait pertinent, la question n'a pas été envoyée au modèle.");
+    const n = g.uncited?.length ?? 0;
+    const bad = g.invalid ?? [];
+    if (!n && !bad.length) return el("p", { class: "grounding ok" }, "📚 Mode documents uniquement : chaque phrase cite une source.");
+    return el(
+      "details",
+      { class: "grounding warn" },
+      el("summary", {}, `⚠ ${n ? `${n} phrase${n > 1 ? "s" : ""} sans source` : ""}${n && bad.length ? " · " : ""}${bad.length ? `renvoi${bad.length > 1 ? "s" : ""} vers une source inexistante : ${bad.map((x) => `[${x}]`).join(", ")}` : ""}`),
+      n ? el("ul", {}, ...g.uncited.map((t) => el("li", {}, t))) : null,
+      el("p", { class: "hint" }, "Ces affirmations ne renvoient à aucun extrait de vos documents : vérifiez-les avant de les réutiliser.")
+    );
+  }
+
+  /** Sous chaque tableau d'une réponse terminée : export CSV, ODS, XLSX (fichier local). */
+  function addTableTools(body) {
+    [...body.querySelectorAll("table")].forEach((table, i) => {
+      const n = i + 1;
+      const bar = el("div", { class: "table-tools", role: "group", "aria-label": `Exporter le tableau ${n}` }, el("span", { class: "hint" }, "Tableau →"));
+      for (const [ext, t] of Object.entries(SHEET_TYPES))
+        bar.append(
+          el(
+            "button",
+            {
+              class: "btn small",
+              type: "button",
+              title: `Exporter le tableau ${n} en ${t.label}`,
+              onclick: () => {
+                const bytes = t.make(rowsFromTable(table), { name: `Tableau ${n}` });
+                const url = URL.createObjectURL(new Blob([bytes], { type: t.mime }));
+                const a = el("a", { href: url, download: fileName({ title: `${state.conv?.title || "tableau"} - tableau ${n}` }, ext) });
+                document.body.append(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+              },
+            },
+            t.label
+          )
+        );
+      (table.closest(".table-wrap") ?? table).after(bar);
+    });
+  }
+
   function energyView(r) {
     const whTxt = formatRange(r.wh, formatWh);
     const gTxt = formatRange(r.g, formatG);
@@ -918,6 +998,8 @@ export async function init() {
         v.end(m);
         if (m.sources?.length) v.setSources(m.sources);
         if (m.energy?.wh && state.cfg.settings.showEnergy !== false) v.setEnergy(m.energy);
+        if (m.cost) v.setCost(m.cost);
+        if (m.grounding) v.setGrounding(m.grounding);
       } else if (m.role === "tool") state.toolViews.get(m.toolCallId)?.setResult(m.display ?? m.content, m.isError);
     }
   }
@@ -987,16 +1069,27 @@ export async function init() {
       case "warning":
         notice(ev.message, "warn");
         break;
+      case "grounding": {
+        const v = (ev.message && viewByMsg.get(ev.message)) || current;
+        if (v?.root.isConnected) v.setGrounding(ev.grounding);
+        save();
+        break;
+      }
+      case "cost": {
+        // Coût seul (indicateur énergie masqué) : compté dans le bilan et le budget en euros (feature 040)
+        recordUsage({ eur: ev.cost.eur, providerName: ev.providerName, model: ev.model });
+        const v = (ev.message && viewByMsg.get(ev.message)) || current;
+        if (v?.root.isConnected) v.setCost(ev.cost);
+        save();
+        break;
+      }
       case "energy": {
         const s = state.cfg.settings;
-        // Bilan cumulé (020) et budget mensuel (029)
-        store.recordEnergy(ev.report, new Date(), s.energyBudgetWh).then(({ alerts, monthWh }) => {
-          for (const t of alerts)
-            notice(`Budget énergie : ${Math.round(t * 100)} % atteints ce mois-ci (≈ ${formatWh(monthWh)} sur ${formatWh(s.energyBudgetWh)}). Rien n'est bloqué ; détail dans Paramètres → Énergie.`, t >= 1 ? "warn" : "");
-        });
+        recordUsage(ev.report); // bilan cumulé (020), budgets énergie (029) et euros (040)
         const v = (ev.message && viewByMsg.get(ev.message)) || current;
         if (v?.root.isConnected) {
           v.setEnergy(ev.report);
+          if (ev.message?.cost) v.setCost(ev.message.cost);
           const hint = s.energySuggest !== false && lighterHint(ev.report);
           if (hint) v.root.querySelector(".energy")?.after(hint);
         }
@@ -1006,6 +1099,17 @@ export async function init() {
       default:
         break;
     }
+  }
+
+  /** Enregistre énergie et coût d'une réponse ; alertes des budgets mensuels (énergie, euros). */
+  function recordUsage(report) {
+    const s = state.cfg.settings;
+    store.recordEnergy(report, new Date(), s.energyBudgetWh, s.costBudgetEur).then(({ alerts, monthWh, costAlerts = [], monthEur = 0 }) => {
+      for (const t of alerts)
+        notice(`Budget énergie : ${Math.round(t * 100)} % atteints ce mois-ci (≈ ${formatWh(monthWh)} sur ${formatWh(s.energyBudgetWh)}). Rien n'est bloqué ; détail dans Paramètres → Énergie.`, t >= 1 ? "warn" : "");
+      for (const t of costAlerts)
+        notice(`Budget mensuel : ${Math.round(t * 100)} % atteints (≈ ${formatEur(monthEur)} sur ${formatEur(s.costBudgetEur)}). Rien n'est bloqué ; détail dans Paramètres → Énergie.`, t >= 1 ? "warn" : "");
+    });
   }
 
   function requestApproval({ toolCall }) {
@@ -1037,11 +1141,32 @@ export async function init() {
     setBusy(true);
     state.abort = new AbortController();
     const settings = effectiveSettings(state.cfg.settings); // assistant actif (feature 016)
+    const strict = settings.ragStrict && settings.ragCollectionIds.length ? { collectionNames: await collectionNames(settings.ragCollectionIds) } : null; // feature 036
     const retrieve =
-      settings.ragAutoInject && settings.ragCollectionIds.length
+      (settings.ragAutoInject || strict) && settings.ragCollectionIds.length
         ? (q) => services.ragSearch({ collectionIds: settings.ragCollectionIds, query: q, topK: settings.ragTopK, docIds: state.conv?.docFilter ?? null })
         : null;
     services.registry.docFilter = state.conv?.docFilter?.length ? state.conv.docFilter : null; // feature 027
+    // Journal des envois (feature 037) : métadonnées du tour, jamais de contenu
+    const lastUser = [...state.conv.messages].reverse().find((m) => m.role === "user");
+    const turn = { tools: new Set(), protected: 0, sources: 0, outcome: "ok", wh: null, eur: null, refused: false };
+    const track = (ev) => {
+      if (ev.type === "tool-start") turn.tools.add(ev.def?.name ?? ev.toolCall?.name);
+      else if (ev.type === "protected") turn.protected += ev.count || 0;
+      else if (ev.type === "citations") turn.sources = ev.sources?.length ?? 0;
+      else if (ev.type === "energy") Object.assign(turn, { wh: ev.report?.wh?.mid ?? null, eur: ev.report?.eur ?? null });
+      else if (ev.type === "cost") turn.eur = ev.cost?.eur ?? null;
+      else if (ev.type === "assistant-end" && ev.message?.grounding?.noSource) turn.refused = true;
+      else if (ev.type === "done" && ev.aborted) turn.outcome = "aborted";
+      onEvent(ev);
+    };
+    const tokensIn = (() => {
+      try {
+        return conversationTokens(buildView(state.conv.messages, state.conv.summary)) + overheadTokens(settings);
+      } catch {
+        return null;
+      }
+    })();
     try {
       await Promise.race([state.toolsReady, sleep(2500)]); // ne pas bloquer si un serveur MCP est lent
       await maybeCompact(provider, model, settings);
@@ -1052,7 +1177,7 @@ export async function init() {
         settings,
         registry: services.registry,
         signal: state.abort.signal,
-        emit: onEvent,
+        emit: track,
         requestApproval,
         onAlwaysAllow: async (key) => {
           await patchSettings({ approvedTools: [...new Set([...state.cfg.settings.approvedTools, key])] });
@@ -1060,8 +1185,10 @@ export async function init() {
         retrieve,
         summary: state.conv.summary,
         protect: toolProtector(provider),
+        strict,
       });
     } catch (e) {
+      turn.outcome = "error";
       if (e instanceof LLMError && e.status === 429) showRateLimit(e, provider);
       else showError(describeError(e, provider), retryTurn);
     } finally {
@@ -1069,6 +1196,42 @@ export async function init() {
       setBusy(false);
       refreshActions();
       await save();
+      if (state.cfg.settings.sendLog) {
+        let host = "";
+        try {
+          host = new URL(provider.baseUrl).host;
+        } catch {
+          host = "";
+        }
+        store.appendSendLog(
+          {
+            at: Date.now(),
+            provider: provider.name,
+            host,
+            model,
+            assistant: activeAssistant(state.cfg.settings)?.name ?? "",
+            local: isLocalProvider(provider),
+            tokensIn: turn.refused ? 0 : tokensIn,
+            redacted: (lastUser?.redacted ?? 0) + turn.protected,
+            tools: [...turn.tools].filter(Boolean),
+            sources: turn.sources,
+            outcome: turn.refused ? "refused" : turn.outcome,
+            wh: turn.wh,
+            eur: turn.eur,
+          },
+          { retentionDays: state.cfg.settings.retentionDays ?? 0 }
+        );
+      }
+    }
+  }
+
+  /** Noms des collections cochées (message de refus du mode « documents uniquement »). */
+  async function collectionNames(ids) {
+    try {
+      const all = await ragdb.listCollections();
+      return ids.map((id) => all.find((c) => c.id === id)?.name).filter(Boolean);
+    } catch {
+      return [];
     }
   }
 
@@ -2002,7 +2165,13 @@ export async function init() {
     if (collections.length) {
       rag.append(
         el("p", { class: "hint" }, "Les collections cochées sont proposées au modèle via l'outil « rag_search »."),
-        checkbox("Injecter automatiquement les extraits pertinents", s.ragAutoInject, (v) => patchSettings({ ragAutoInject: v }), "La question est recherchée avant l'envoi, sans appel d'outil.")
+        checkbox("Injecter automatiquement les extraits pertinents", s.ragAutoInject, (v) => patchSettings({ ragAutoInject: v }), "La question est recherchée avant l'envoi, sans appel d'outil."),
+        checkbox(
+          "Répondre uniquement à partir des documents",
+          !!s.ragStrict,
+          (v) => patchSettings({ ragStrict: v }),
+          "Sans extrait pertinent, aucune question n'est envoyée au modèle ; les phrases sans source [n] sont signalées sous la réponse. Recherche web et outils MCP non proposés."
+        )
       );
     }
     frag.append(rag);
@@ -2068,12 +2237,67 @@ export async function init() {
     applyPrompt(p, rest);
   }
   function applyPrompt(p, rest) {
-    const { text, attach } = expandPrompt(p, { rest });
-    ui.input.value = text;
-    autosize();
-    ui.input.focus();
+    const vars = promptVariables(p.text);
+    const insert = (values) => {
+      const { text } = expandPrompt({ ...p, text: fillPrompt(p.text, values) }, { rest });
+      ui.input.value = text;
+      autosize();
+      ui.input.focus();
+      setStatus(`Prompt « ${p.title || p.name} » inséré : relisez-le puis envoyez.`);
+    };
+    const { attach } = expandPrompt(p, { rest });
     if (attach && !state.pageCtx) attachPage(attach); // dans le même geste (clic ou touche) que le choix
-    setStatus(`Prompt « ${p.title || p.name} » inséré : relisez-le puis envoyez.`);
+    if (!vars.length) return insert({});
+    promptForm(p, vars, insert); // feature 038
+  }
+
+  /** Formulaire des variables d'un prompt, au-dessus de la saisie ; rien n'est envoyé. */
+  function promptForm(p, vars, done) {
+    ui.promptSlot?.remove();
+    const fields = vars.map((v, i) => {
+      const id = `pv-${i}`;
+      const input =
+        v.kind === "select"
+          ? el("select", { id }, ...v.options.map((o) => el("option", { value: o, text: o })))
+          : v.kind === "textarea"
+            ? el("textarea", { id, rows: 3 })
+            : el("input", { id, type: "text", autocomplete: "off" });
+      input.value = v.default ?? "";
+      return { v, input, row: el("div", { class: "pv-row" }, el("label", { for: id }, v.name), input) };
+    });
+    const close = () => {
+      form.remove();
+      ui.promptSlot = null;
+      ui.input.focus();
+    };
+    const form = el(
+      "form",
+      { class: "prompt-form card", "aria-label": `Variables du prompt « ${p.title || p.name} »` },
+      el("strong", {}, `/${p.name} — ${p.title || "prompt"}`),
+      ...fields.map((f) => f.row),
+      el("div", { class: "row" }, el("button", { class: "btn primary small", type: "submit" }, "Insérer"), el("button", { class: "btn small", type: "button", onclick: close }, "Annuler"))
+    );
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const values = Object.fromEntries(fields.map((f) => [f.v.name, f.input.value]));
+      form.remove();
+      ui.promptSlot = null;
+      done(values);
+    });
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      } else if (e.key === "Enter" && e.target.tagName === "TEXTAREA" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    ui.form.before(form);
+    ui.promptSlot = form;
+    fields[0].input.focus();
+    setStatus(`Complétez les ${vars.length} champ(s) du prompt « ${p.title || p.name} », puis « Insérer ».`);
   }
 
   ui.input.addEventListener("input", () => {
@@ -2171,6 +2395,8 @@ export async function init() {
   $("btn-tools").addEventListener("click", () => openPanel("tools"));
   ui.btnWeb.addEventListener("click", () => {
     const s = state.cfg.settings;
+    const pol = s._policy ?? {};
+    if (pol.disableWebSearch || pol.localOnly) return notice("La recherche web est désactivée par votre organisation (Paramètres → bandeau « Réglages gérés par votre organisation »).", "warn"); // feature 035
     const a = activeAssistant(s);
     if (a && a.webSearch !== "inherit") return notice(`La recherche web est ${a.webSearch === "on" ? "activée" : "désactivée"} par l'assistant « ${a.name} » (Paramètres → Prompts et assistants).`, "warn");
     const turnOn = !s.webSearchEnabled;

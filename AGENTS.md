@@ -30,6 +30,9 @@ lib/fileread.js · branches.js · sourceview.js · oauth.js
                                  lecture de fichiers (import, dossier, pièces jointes), versions, source précise, OAuth MCP
 lib/docwriter.js · pagerefresh.js
                                  export .odt / .docx sans bibliothèque (ZIP + XML), pages capturées à jour
+lib/policy.js · grounding.js · sendlog.js · sheetwriter.js · cost.js
+                                 stratégie d'organisation (storage.managed), documents uniquement, journal des envois,
+                                 tableaux vers tableur (CSV / ODS / XLSX), coût en euros
 vendor/pdfjs/                    pdf.js, copie conforme épinglée (ne pas modifier : npm run vendor:pdfjs)
 tests/                           tests node:test (+ fixtures/)
 e2e/                             tests de bout en bout Playwright (*.spec.mjs, serveur simulé, shim d'API)
@@ -158,6 +161,13 @@ Fonctions v1.7 :
 - [ ] Serveur MCP protégé par OAuth réel (ex. un serveur de démonstration du fournisseur) : « Se connecter » ouvre la fenêtre du service, retour automatique, outils listés ; « Se déconnecter » efface les jetons.
 - [ ] Assistant confidentiel avec Ollama local : badge « 🔒 Local » ; avec un fournisseur distant : envoi bloqué.
 
+Fonctions v1.10 :
+- [ ] Stratégie : copier `firefox/policies.example.json` dans `<dossier de Firefox>/distribution/policies.json`, redémarrer : about:policies la liste ; Paramètres affichent le bandeau 🏢, Albert fourni, conservation limitée à 90 jours ; un fournisseur hors liste est « ⛔ » et l'envoi est refusé.
+- [ ] Documents uniquement : question hors sujet → refus sans appel au modèle ; question couverte → réponse citée, phrases non citées signalées.
+- [ ] Tableau d'une réponse → XLSX : ouvert par Excel (et LibreOffice) sans réparation, nombres alignés à droite ; CSV ouvert par Excel en français (colonnes séparées, accents corrects).
+- [ ] Tarifs saisis : coût affiché sous la réponse, cohérent avec la facture du fournisseur à l'ordre de grandeur près.
+- [ ] Journal des envois : export CSV lisible ; aucun texte de question dedans.
+
 Fonctions v1.9 :
 - [ ] Installation du xpi (première fois) : l'onglet « Bienvenue » s'ouvre après la fenêtre de Firefox ; « Ouvrir le chat » ouvre la barre latérale ; une mise à jour ne le rouvre pas.
 
@@ -186,5 +196,6 @@ Reporter le résultat dans le `tasks.md` de la feature (« vérifié manuellemen
 - WebDriver et les pages `moz-extension://` : depuis Firefox 138, geckodriver doit être lancé avec `--allow-system-access` (fait par `firefox/webdriver.mjs`), et la navigation vers ces pages se fait depuis une page de l'extension (pas de `goto` direct).
 - Chiffrement au repos (feature 031) : `saveConversation` est asynchrone (chiffrement) ; dans les tests de la barre latérale, attendre `app.flush()` avant de relire le stockage. Les champs chiffrés de la base documentaire le sont **hors** des transactions IndexedDB (une attente non-IndexedDB dans une transaction la termine).
 - `scripting.executeScript({ files })` : chemins **absolus** (`/content/extract.js`) — Firefox résout un chemin relatif par rapport à la page appelante.
+- Stratégie d'organisation (feature 035) : `store.loadConfig()` applique la stratégie ; utiliser `loadConfig({ policy: false })` pour tout ce qui écrit ou exporte la configuration (sinon les valeurs imposées ou les fournisseurs fournis seraient enregistrés). Dans les tests, `globalThis.__AICHAT_POLICY__` simule `storage.managed`.
 - `data_collection_permissions` du manifeste : toute catégorie ajoutée ou retirée doit l'être aussi dans `welcome/welcome.html` et `PRIVACY.md` (le test `tests/welcome.test.js` échoue sinon). Sur addons.mozilla.org, coller `PRIVACY.md` comme politique de confidentialité.
 - L'identifiant `browser_specific_settings.gecko.id` du projet est `hds-support@proton.me` (l'exemple `ai-chat-sidebar@example.com`, déjà pris sur addons.mozilla.org, est refusé par la CI). La variable de dépôt `AMO_ADDON_ID` est prioritaire si elle existe. Ne jamais changer un identifiant après une première signature ; les tests Firefox lisent l'identifiant dans le manifeste.

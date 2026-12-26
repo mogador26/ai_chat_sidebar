@@ -15,9 +15,10 @@ AI Chat Sidebar ajoute à Firefox un chat avec des modèles d'IA (API compatible
 5. [Premier démarrage : configurer un fournisseur d'IA](#5-premier-démarrage--configurer-un-fournisseur-dia)
 6. [Fonctions optionnelles](#6-fonctions-optionnelles)
 7. [Mettre à jour](#7-mettre-à-jour)
-8. [Désinstaller](#8-désinstaller)
-9. [Dépannage](#9-dépannage)
-10. [Données et sécurité](#10-données-et-sécurité)
+8. [Déploiement en organisation](#8-déploiement-en-organisation)
+9. [Désinstaller](#9-désinstaller)
+10. [Dépannage](#10-dépannage)
+11. [Données et sécurité](#11-données-et-sécurité)
 
 ---
 
@@ -242,6 +243,29 @@ Sous chaque réponse, bouton **E-mail** → renseignez les destinataires (sépar
 - Texte très long : il est copié dans le presse-papiers, collez-le dans le brouillon (Ctrl + V).
 - Les derniers destinataires sont proposés la fois suivante.
 
+### Répondre uniquement à partir des documents
+
+Panneau **Outils** de la barre latérale → cochez au moins une collection puis **Répondre uniquement à partir des documents** (ou réglez-le dans un assistant : Paramètres → **Prompts et assistants**).
+- Si aucun extrait de vos collections ne partage de mot avec la question, **rien n'est envoyé au modèle** et l'assistant répond qu'il ne trouve pas l'information.
+- Sinon, le modèle doit citer `[n]` ; sous la réponse, « ⚠ n phrases sans source » liste les affirmations sans renvoi, à vérifier.
+- Limite : une question formulée avec des synonymes absents des documents est refusée ; reformulez avec les termes des documents.
+
+### Prompts à variables
+
+Dans un prompt (Paramètres → **Prompts et assistants**), écrivez par exemple : `Rédige un courrier à {destinataire} sur {objet=les congés}, ton {ton:formel|amical}. Contexte : {contexte+}`. En tapant `/commande` dans le chat, un petit formulaire demande chaque valeur (`=` : valeur par défaut, `:` : liste de choix, `+` : plusieurs lignes), puis le texte est inséré pour relecture. Échap annule.
+
+### Exporter un tableau vers un tableur
+
+Sous chaque tableau d'une réponse : **Tableau → CSV · ODS · XLSX**. Les nombres (« 1 234,56 », « 42 % ») deviennent des nombres dans le tableur ; aucune formule n'est créée. Le CSV utilise le point-virgule et s'ouvre directement dans Excel ou LibreOffice en français.
+
+### Coût en euros
+
+Paramètres → **Fournisseurs IA** → **Modifier** → **Tarifs (€ par million de tokens)** : une ligne par modèle (`*` = tous les modèles), prix en entrée et en sortie d'après la grille du fournisseur. Le coût s'affiche sous chaque réponse (« estimé » si le fournisseur ne renvoie pas le nombre de tokens) et dans Paramètres → **Énergie**, avec un budget mensuel en euros (alertes à 80 % et 100 %, rien n'est bloqué).
+
+### Journal des envois
+
+Paramètres → **Général** → **Journal des envois** : cochez la case pour enregistrer, à chaque question, la date, le fournisseur, le modèle, la taille envoyée, le nombre de données masquées, les outils et sources utilisés, le résultat, l'énergie et le coût — **jamais le texte**. Le journal est chiffré, conservé selon la durée de conservation (400 jours si illimitée) et exportable en CSV. Votre organisation peut le rendre obligatoire.
+
 ### Limite de requêtes (HTTP 429)
 
 Paramètres → **Général** : durée d'attente avant de proposer la relance (180 s par défaut) et relance automatique optionnelle.
@@ -258,14 +282,63 @@ Paramètres → **Général** : durée d'attente avant de proposer la relance (1
 
 ---
 
-## 8. Désinstaller
+## 8. Déploiement en organisation
+
+Un administrateur peut imposer certains réglages à tous les postes par les **stratégies d'entreprise de Firefox** — fichier `policies.json`, GPO (Windows), Intune ou profil de configuration (macOS) — sans serveur ni permission supplémentaire. Firefox transmet à l'extension la section `3rdparty` ; l'extension la lit à chaque ouverture et ne l'enregistre jamais.
+
+1. Installez l'extension sur les postes (stratégie `Extensions` → `Install`, ou `ExtensionSettings`).
+2. Ajoutez la section suivante, adaptée, au fichier `policies.json` (dossier `distribution` du dossier d'installation de Firefox, ou `/etc/firefox/policies/` sous Linux). Exemple complet : [`firefox/policies.example.json`](firefox/policies.example.json).
+
+```json
+{
+  "policies": {
+    "3rdparty": {
+      "Extensions": {
+        "hds-support@proton.me": {
+          "message": "Charte d'usage de l'IA : https://intranet.exemple.gouv.fr/charte-ia",
+          "providers": [{ "id": "albert", "name": "Albert", "type": "openai", "baseUrl": "https://albert.api.etalab.gouv.fr/v1" }],
+          "allowedProviderUrls": ["https://albert.api.etalab.gouv.fr/", "http://localhost:11434/"],
+          "maxRetentionDays": 90,
+          "redactMode": "ask",
+          "sendLog": true
+        }
+      }
+    }
+  }
+}
+```
+
+3. Redémarrez Firefox : `about:policies` doit lister la stratégie `3rdparty` sans erreur. Dans l'extension, Paramètres affiche le bandeau « 🏢 Réglages gérés par votre organisation ».
+
+| Clé | Valeur | Effet |
+|---|---|---|
+| `message` | texte | Affiché en tête du bandeau des Paramètres (charte, contact). |
+| `providers` | liste de `{ id, name, type, baseUrl, models, prices }` | Fournisseurs ajoutés d'office ; l'utilisateur saisit seulement sa clé (et ses modèles). Non supprimables, adresse non modifiable. `type` : `openai` (défaut) ou `anthropic`. `prices` : comme les tarifs de l'utilisateur (`[{ "model": "*", "in": 0.15, "out": 0.6 }]`). |
+| `allowedProviderUrls` | liste de préfixes d'adresse | Seuls ces fournisseurs sont utilisables ; les autres sont marqués « ⛔ » et l'envoi est refusé. Les fournisseurs de `providers` sont toujours autorisés. |
+| `localOnly` | `true` | Confidentiel obligatoire : fournisseurs, serveurs MCP, services documentaires et embeddings à adresse locale uniquement, sans recherche web. |
+| `disableWebSearch` | `true` | Recherche web désactivée. |
+| `allowedWebEngines` | liste parmi `duckduckgo`, `searxng`, `brave` | Moteurs proposés (liste vide = recherche désactivée). |
+| `disableMcp` | `true` | Serveurs MCP désactivés. |
+| `allowedMcpUrls` | liste de préfixes | Seuls ces serveurs MCP sont utilisés. |
+| `maxRetentionDays` | nombre de jours | Durée de conservation maximale des conversations (« illimitée » n'est plus proposé). |
+| `redactMode` | `ask` ou `auto` | Contrôle des données sensibles obligatoire (« ne pas contrôler » n'est plus proposé). |
+| `sendLog` | `true` | Journal des envois obligatoire (non effaçable par l'utilisateur ; purgé selon la durée de conservation). |
+
+- Une valeur invalide est ignorée et signalée dans le bandeau ; les autres règles s'appliquent.
+- La stratégie l'emporte sur les réglages de l'utilisateur et des assistants, mais ne figure ni dans les exports de configuration ni dans les sauvegardes.
+- Retirer la stratégie rend aux utilisateurs leurs propres réglages (les fournisseurs fournis disparaissent ; les clés saisies restent dans le profil jusqu'à leur suppression).
+- GPO / Intune : mêmes clés sous `Software\Policies\Mozilla\Firefox\3rdparty\Extensions\hds-support@proton.me`.
+
+---
+
+## 9. Désinstaller
 
 `about:addons` → AI Chat Sidebar → **…** → **Supprimer**.
 La désinstallation efface les réglages, tokens, conversations et collections RAG stockés par l'extension.
 
 ---
 
-## 9. Dépannage
+## 10. Dépannage
 
 | Symptôme | Cause probable | Solution |
 |---|---|---|
@@ -298,7 +371,7 @@ Pour les erreurs techniques : `about:debugging` → AI Chat Sidebar → **Examin
 
 ---
 
-## 10. Données et sécurité
+## 11. Données et sécurité
 
 - L'extension **n'a pas de serveur** : vos messages ne partent que vers les URLs que vous configurez (fournisseurs, MCP, RAG distant, moteur de recherche).
 - Les **clés API sont chiffrées** dans votre profil Firefox. Pour qu'elles restent illisibles même en cas de copie du profil, définissez un **mot de passe principal** (Paramètres → Général → Protection des clés API) ; il sera demandé une fois par session du navigateur. **S'il est perdu, les clés doivent être ressaisies.** Utilisez des clés révocables, à droits limités.

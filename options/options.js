@@ -1,5 +1,5 @@
 // Page de paramètres : fournisseurs IA (URL + token), serveurs MCP, RAG, réglages généraux.
-import { newPrompt, newAssistant, isLocalUrl } from "../lib/assistants.js";
+import { newPrompt, newAssistant, isLocalUrl, promptVariables } from "../lib/assistants.js";
 import { compileTerms } from "../lib/redact.js";
 import { discoverResource, login as oauthLogin } from "../lib/oauth.js";
 import { summarizeLog, logToCsv } from "../lib/energylog.js";
@@ -21,6 +21,9 @@ import { ZONES, ENERGY_METHODS } from "../lib/energy.js";
 import { maskSecret } from "../lib/vault.js";
 import { webSearch, WEB_ENGINES, webOrigins } from "../lib/web.js";
 import { isRefreshable, checkPage, replacePage, changeLabel } from "../lib/pagerefresh.js";
+import { describeRules, providerBlock } from "../lib/policy.js";
+import { cleanPrices, formatEur } from "../lib/cost.js";
+import { sendLogToCsv, outcomeLabel } from "../lib/sendlog.js";
 import { originPattern, isInsecureRemote, parseHeaderLines, headersToText, withTimeout } from "../lib/util.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -253,6 +256,21 @@ export async function init() {
     );
   }
 
+  /** Bandeau « réglages gérés par votre organisation » (stratégies d'entreprise Firefox, feature 035). */
+  function policyBanner(policy) {
+    const rules = describeRules(policy.rules);
+    return el(
+      "div",
+      { class: "card policy-banner", role: "note", "aria-label": "Réglages gérés par votre organisation" },
+      el("strong", {}, "🏢 Réglages gérés par votre organisation"),
+      policy.rules.message ? el("p", {}, policy.rules.message) : null,
+      rules.length ? el("ul", {}, ...rules.map((r) => el("li", {}, r))) : null,
+      policy.errors.length ? el("p", { class: "hint" }, `Valeurs ignorées dans la stratégie : ${policy.errors.join(" ; ")}.`) : null,
+      el("p", { class: "hint" }, "Ces règles viennent des stratégies d'entreprise de Firefox (about:policies) et l'emportent sur vos réglages.")
+    );
+  }
+  const LOCK = "🔒 imposé par votre organisation";
+
   async function show(tab) {
     current = tab;
     for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
@@ -263,6 +281,7 @@ export async function init() {
     applyTitle(cfg0.settings.appTitle);
     vaultLockedNow = cfg0.vaultLocked;
     if (cfg0.vaultLocked) view.append(lockBanner());
+    if (cfg0.policy) view.append(policyBanner(cfg0.policy)); // feature 035
     if (cfg0.vaultBroken) {
       const f = flashBox();
       f.set("Certaines clés API n'ont pas pu être déchiffrées (clé de chiffrement du navigateur perdue ?) : ressaisissez-les dans les fournisseurs, serveurs MCP et services RAG concernés.", "warn");
@@ -316,6 +335,9 @@ export async function init() {
         el("span", { class: "badge" }, p.type === "anthropic" ? "Anthropic" : "compatible OpenAI"),
         isDefault ? el("span", { class: "badge ok" }, "par défaut") : null,
         p.enabled === false ? el("span", { class: "badge warn" }, "désactivé") : null,
+        p.managed ? el("span", { class: "badge", title: "Fourni par la stratégie de votre organisation : saisissez seulement votre clé" }, "🏢 fourni par votre organisation") : null,
+        p.blocked ? el("span", { class: "badge error", title: p.blocked }, "⛔ bloqué par votre organisation") : null,
+        cleanPrices(p.prices).length ? el("span", { class: "badge", title: cleanPrices(p.prices).map((x) => `${x.model} : ${x.in} € / ${x.out} € par million de tokens`).join("\n") }, "💶 tarifs") : null,
         el("span", { class: "grow" }),
         access
       ),
@@ -339,7 +361,7 @@ export async function init() {
           },
           "Autoriser l'accès réseau"
         ),
-        confirmButton("Supprimer", "Confirmer la suppression", async () => {
+        p.managed ? null : confirmButton("Supprimer", "Confirmer la suppression", async () => {
           const c = await store.loadConfig();
           const rest = c.providers.filter((x) => x.id !== p.id);
           await store.saveProviders(rest);
@@ -364,6 +386,30 @@ export async function init() {
     const headers = el("textarea", { rows: 3, class: "mono", placeholder: "X-Organization: mon-org" });
     headers.value = headersToText(draft.headers);
     const enabled = check("Activé (proposé dans la barre latérale)", draft.enabled !== false);
+    if (draft.managed) for (const x of [name, type, url, preset, enabled.input]) x.disabled = true; // fourni par l'organisation (035)
+    // Tarifs (feature 040) : € par million de tokens, entrée / sortie ; « * » = tous les modèles
+    const priceRows = el("div", { class: "price-rows" });
+    const addPriceRow = (p = { model: "*", in: "", out: "" }) => {
+      const n = priceRows.children.length + 1;
+      const m = el("input", { type: "text", value: p.model ?? "", list: dlId, "aria-label": `Modèle, ligne ${n} (* = tous)`, placeholder: "* = tous les modèles", spellcheck: false, disabled: !!draft.managed && !!draft.prices });
+      const i = el("input", { type: "text", inputmode: "decimal", value: p.in ?? "", "aria-label": `Prix en entrée, ligne ${n} (€ par million de tokens)`, placeholder: "entrée", disabled: m.disabled });
+      const o = el("input", { type: "text", inputmode: "decimal", value: p.out ?? "", "aria-label": `Prix en sortie, ligne ${n} (€ par million de tokens)`, placeholder: "sortie", disabled: m.disabled });
+      const row = el("div", { class: "price-row" }, m, i, o, m.disabled ? null : el("button", { class: "btn small", type: "button", "aria-label": `Retirer la ligne de tarif ${n}`, onclick: () => row.remove() }, "✕"));
+      priceRows.append(row);
+    };
+    for (const p of draft.prices ?? []) addPriceRow(p);
+    const pricesField = el(
+      "div",
+      { class: "field span2" },
+      el("span", { class: "label" }, "Tarifs (€ par million de tokens)"),
+      priceRows,
+      draft.managed && draft.prices ? el("span", { class: "hint" }, LOCK) : el("button", { class: "btn small", type: "button", onclick: () => addPriceRow() }, "+ Ajouter un tarif"),
+      el("span", { class: "hint" }, "Facultatif : modèle (ou * pour tous), prix en entrée et en sortie, d'après la grille du fournisseur. Le coût de chaque réponse s'affiche alors sous la réponse et dans Paramètres → Énergie.")
+    );
+    const readPrices = () => [...priceRows.querySelectorAll(".price-row")].map((r) => {
+      const [m, i, o] = r.querySelectorAll("input");
+      return { model: m.value.trim() || "*", in: i.value.trim(), out: o.value.trim() };
+    });
     const msg = flashBox();
     const insecure = el("div", { class: "flash warn", hidden: true }, "Cette URL utilise HTTP non chiffré vers un hôte distant : le token circulerait en clair sur le réseau. Préférez HTTPS.");
     const urlHint = el("span", { class: "hint" });
@@ -406,6 +452,7 @@ export async function init() {
           headers: h.headers,
           defaultModel: model.value.trim(),
           enabled: enabled.input.checked,
+          prices: cleanPrices(readPrices()),
         },
       };
     };
@@ -460,6 +507,8 @@ export async function init() {
         onclick: () => {
           const v = read();
           if (v.error) return msg.set(v.error, "error");
+          const why = providerBlock(v.provider, cfg.policy?.rules); // stratégie de l'organisation (035)
+          if (why) return msg.set(`Enregistrement refusé : ${why}.`, "error");
           const perm = requestHost(v.provider.baseUrl); // synchrone, avant tout await
           (async () => {
             const granted = await perm;
@@ -492,6 +541,7 @@ export async function init() {
         el("div", { class: "field span2" }, el("span", { class: "label" }, "Token / clé d'API"), secret.row, el("span", { class: "hint" }, "Enregistré chiffré dans le profil Firefox et envoyé uniquement à l'URL ci-dessus. Laissez vide pour un serveur local sans authentification.")),
         field("Modèle par défaut", el("div", {}, model, datalist), "« Tester et charger les modèles » remplit la liste de suggestions."),
         field("En-têtes HTTP supplémentaires", headers, "Optionnel, un par ligne : Nom: valeur."),
+        pricesField,
         el("div", { class: "span2" }, enabled.row)
       ),
       msg,
@@ -522,7 +572,7 @@ export async function init() {
     return el(
       "div",
       { class: `card${s.enabled === false ? " off" : ""}`, dataset: { id: s.id } },
-      el("div", { class: "card-head" }, el("span", { class: "title" }, s.name || s.url), el("span", { class: "badge" }, s.transport === "auto" ? "transport auto" : s.transport), s.oauth?.accessToken ? el("span", { class: "badge ok", title: `Connecté via ${s.oauth.issuer}` }, "OAuth ✓") : null, s.enabled === false ? el("span", { class: "badge warn" }, "désactivé") : null),
+      el("div", { class: "card-head" }, el("span", { class: "title" }, s.name || s.url), el("span", { class: "badge" }, s.transport === "auto" ? "transport auto" : s.transport), s.oauth?.accessToken ? el("span", { class: "badge ok", title: `Connecté via ${s.oauth.issuer}` }, "OAuth ✓") : null, s.enabled === false ? el("span", { class: "badge warn" }, "désactivé") : null, s.blocked ? el("span", { class: "badge error", title: s.blocked }, "⛔ bloqué par votre organisation") : null),
       el("p", { class: "url" }, s.url, tokenInfo(s.token)),
       el(
         "div",
@@ -1327,7 +1377,7 @@ export async function init() {
   const SECRET_HEADER = /auth|key|token|secret|cookie/i;
 
   async function exportConfig(includeSecrets) {
-    const cfg = await store.loadConfig();
+    const cfg = await store.loadConfig({ policy: false }); // réglages de l'utilisateur, sans la stratégie (035)
     const clean = (o) => ({
       ...o,
       token: includeSecrets ? o.token : "",
@@ -1501,6 +1551,73 @@ export async function init() {
     );
   }
 
+  /** Journal local des envois (feature 037) : métadonnées seulement, chiffré, export CSV. */
+  function sendLogSection(s, rules) {
+    const on = check("Tenir un journal des envois (date, fournisseur, modèle, taille, données masquées, outils — jamais le contenu)", !!s.sendLog);
+    if (rules.sendLog) {
+      on.input.disabled = true;
+      on.row.append(el("div", { class: "hint" }, `${LOCK}.`));
+    }
+    const info = el("p", { class: "hint", role: "status" });
+    const tbody = el("tbody");
+    const table = el(
+      "table",
+      { class: "docs sendlog" },
+      el("caption", { class: "sr-only" }, "20 derniers envois"),
+      el("thead", {}, el("tr", {}, ...["Date", "Fournisseur · modèle", "Local", "Tokens", "Masquées", "Outils", "Sources", "Résultat"].map((h) => el("th", { scope: "col" }, h)))),
+      tbody
+    );
+    const exportBtn = el("button", { class: "btn small", type: "button" }, "Exporter (CSV)");
+    const clearBtn = confirmButton("Effacer le journal", "Confirmer l'effacement du journal", async () => {
+      await store.clearSendLog();
+      paint();
+    });
+    if (rules.sendLog) clearBtn.hidden = true; // journal imposé : effacement réservé à l'administration (durée de conservation)
+    let entries = [];
+    const paint = async () => {
+      try {
+        entries = await store.loadSendLog({ retentionDays: s.retentionDays ?? 0 });
+      } catch {
+        info.textContent = "🔒 Journal verrouillé : déverrouillez avec votre mot de passe principal.";
+        table.hidden = true;
+        return;
+      }
+      table.hidden = !entries.length;
+      info.textContent = entries.length ? `${entries.length} envoi(s) enregistré(s), chiffrés dans le profil Firefox, conservés selon la durée ci-dessus (400 jours si illimitée).` : "Aucun envoi enregistré.";
+      exportBtn.disabled = !entries.length;
+      clear(tbody).append(
+        ...entries.slice(0, 20).map((e) =>
+          el(
+            "tr",
+            {},
+            el("td", {}, new Date(e.at).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })),
+            el("td", {}, `${e.provider} · ${e.model}`, el("div", { class: "url" }, e.host)),
+            el("td", {}, e.local ? "oui" : "non"),
+            el("td", {}, e.tokensIn != null ? `≈ ${e.tokensIn.toLocaleString("fr-FR")}` : "—"),
+            el("td", {}, String(e.redacted)),
+            el("td", {}, e.tools.join(", ") || "—"),
+            el("td", {}, String(e.sources)),
+            el("td", {}, outcomeLabel(e.outcome))
+          )
+        )
+      );
+    };
+    on.input.addEventListener("change", async () => {
+      await store.saveSettings({ sendLog: on.input.checked });
+      paint();
+    });
+    exportBtn.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([sendLogToCsv(entries)], { type: "text/csv;charset=utf-8" }));
+      const a = el("a", { href: url, download: `journal-des-envois-${new Date().toISOString().slice(0, 10)}.csv` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    });
+    paint();
+    return el("div", { class: "grid" }, el("div", { class: "span2" }, on.row), el("div", { class: "span2" }, info, el("div", { class: "table-scroll" }, table), el("div", { class: "row" }, exportBtn, clearBtn)));
+  }
+
   async function renderGeneral(view) {
     const cfg = await store.loadConfig();
     const s = cfg.settings;
@@ -1537,6 +1654,13 @@ export async function init() {
     const fetchOn = check("Autoriser aussi la lecture du contenu des pages (web_fetch, accès à tous les sites)", s.webFetchEnabled !== false);
     const engine = el("select", {}, ...Object.entries(WEB_ENGINES).map(([id, e]) => el("option", { value: id, text: e.label })));
     engine.value = WEB_ENGINES[s.webEngine] ? s.webEngine : "duckduckgo";
+    const webRules = cfg.policy?.rules ?? {}; // stratégie de l'organisation (feature 035)
+    if (webRules.disableWebSearch || webRules.localOnly) {
+      webOn.input.checked = false;
+      webOn.input.disabled = true;
+      webOn.row.append(el("div", { class: "hint" }, `${LOCK} : recherche web désactivée.`));
+    }
+    if (webRules.allowedWebEngines) for (const o of engine.options) o.disabled = !webRules.allowedWebEngines.includes(o.value);
     const webUrl = el("input", { type: "url", value: s.webSearchUrl, placeholder: "https://searx.exemple.org", spellcheck: "false", autocomplete: "off" });
     const webSecret = secretInput(s.webSearchToken, "clé API (Brave) — optionnel pour SearXNG");
     const webToken = webSecret.input;
@@ -1722,6 +1846,11 @@ export async function init() {
         [365, "1 an"],
       ].map(([v, t]) => el("option", { value: String(v), text: t }))
     );
+    const rules = cfg.policy?.rules ?? {}; // stratégie de l'organisation (feature 035)
+    if (rules.maxRetentionDays) {
+      if (![...retention.options].some((o) => Number(o.value) === rules.maxRetentionDays)) retention.append(el("option", { value: String(rules.maxRetentionDays), text: `${rules.maxRetentionDays} jours` }));
+      for (const o of retention.options) o.disabled = Number(o.value) === 0 || Number(o.value) > rules.maxRetentionDays;
+    }
     retention.value = String(s.retentionDays ?? 0);
     const retentionInfo = el("p", { class: "hint", role: "status" });
     const applyRetention = el("button", { class: "btn small", type: "button", hidden: true }, "Appliquer maintenant");
@@ -1755,6 +1884,7 @@ export async function init() {
       el("option", { value: "off", text: "Ne pas contrôler" })
     );
     redactMode.value = s.redactMode ?? "ask";
+    if (rules.redactMode) for (const o of redactMode.options) o.disabled = o.value === "off" || (rules.redactMode === "auto" && o.value === "ask");
     redactMode.addEventListener("change", () => saved({ redactMode: redactMode.value }));
     const redactLocal = check("Ne pas contrôler les fournisseurs locaux (localhost, réseau privé)", s.redactExemptLocal !== false);
     redactLocal.input.addEventListener("change", () => saved({ redactExemptLocal: redactLocal.input.checked }));
@@ -1827,9 +1957,11 @@ export async function init() {
       el(
         "div",
         { class: "grid" },
-        field("Supprimer automatiquement les conversations non modifiées depuis", retention, "Suppression définitive, à l'ouverture du chat ou des paramètres. La conversation ouverte n'est jamais supprimée pendant son utilisation. Le bilan énergie n'est pas concerné."),
+        field("Supprimer automatiquement les conversations non modifiées depuis", retention, `Suppression définitive, à l'ouverture du chat ou des paramètres. La conversation ouverte n'est jamais supprimée pendant son utilisation. Le bilan énergie n'est pas concerné.${rules.maxRetentionDays ? ` ${LOCK} : ${rules.maxRetentionDays} jours au plus.` : ""}`),
         el("div", {}, retentionInfo, applyRetention)
       ),
+      el("h3", {}, "Journal des envois"),
+      sendLogSection(s, rules),
       el("h3", {}, "Longues conversations"),
       el(
         "div",
@@ -1841,7 +1973,7 @@ export async function init() {
       el(
         "div",
         { class: "grid" },
-        field("Avant l'envoi d'une question", redactMode, "Détection locale des adresses e-mail, téléphones, IBAN, numéros de sécurité sociale, cartes bancaires, clés d'API et adresses IP. Masquées, elles sont remplacées par des marqueurs ([E-MAIL 1]…) dans ce qui part vers le fournisseur ; vous voyez toujours les vraies valeurs. Les résultats d'outils et extraits documentaires sont contrôlés si l'option ci-dessous est cochée."),
+        field("Avant l'envoi d'une question", redactMode, (rules.redactMode ? `${LOCK} : contrôle obligatoire. ` : "") + "Détection locale des adresses e-mail, téléphones, IBAN, numéros de sécurité sociale, cartes bancaires, clés d'API et adresses IP. Masquées, elles sont remplacées par des marqueurs ([E-MAIL 1]…) dans ce qui part vers le fournisseur ; vous voyez toujours les vraies valeurs. Les résultats d'outils et extraits documentaires sont contrôlés si l'option ci-dessous est cochée."),
         el("div", { class: "span2" }, redactLocal.row),
         field("Termes personnels à masquer", termsBox, "Un par ligne : noms de clients, de projets, numéros de dossiers… Casse et accents ignorés, mots entiers. Motif avancé : /expression/ (ex. /DOS-\\d{6}/).", "span2"),
         el("div", { class: "span2" }, termsMsg),
@@ -1958,6 +2090,14 @@ export async function init() {
     const title = el("input", { type: "text", value: p.title, placeholder: "ex. Résumer la page" });
     const text = el("textarea", { rows: 6 });
     text.value = p.text;
+    // Prompts à variables (feature 038) : champs détectés affichés pendant la saisie
+    const detected = el("p", { class: "hint", role: "status" });
+    const paintVars = () => {
+      const vars = promptVariables(text.value);
+      detected.textContent = vars.length ? `Formulaire à l'insertion : ${vars.map((v) => (v.kind === "select" ? `${v.name} (choix : ${v.options.join(", ")})` : v.kind === "textarea" ? `${v.name} (plusieurs lignes)` : v.default ? `${v.name} (défaut : ${v.default})` : v.name)).join(" · ")}.` : "";
+    };
+    text.addEventListener("input", paintVars);
+    paintVars();
     const save = async () => {
       const n = name.value.trim().replace(/^\//, "");
       if (!/^[\p{L}\p{N}_-]{1,32}$/u.test(n)) return msg.set("Nom de commande : lettres, chiffres, - ou _, 32 caractères au plus, sans espace.", "error");
@@ -1971,7 +2111,7 @@ export async function init() {
     return el(
       "div",
       { class: "card form", "data-form": "prompt" },
-      el("div", { class: "grid" }, field("Commande", name, "Tapée après « / » dans le chat."), field("Titre", title), field("Texte du prompt", text, "Variables : {saisie} {date} {heure} {page} {sélection}", "span2")),
+      el("div", { class: "grid" }, field("Commande", name, "Tapée après « / » dans le chat."), field("Titre", title), field("Texte du prompt", text, "Variables prédéfinies : {saisie} {date} {heure} {page} {sélection}. Vos propres champs, demandés dans un formulaire avant l'insertion : {destinataire}, valeur par défaut {ton=courtois}, liste {ton:formel|amical}, plusieurs lignes {contexte+}.", "span2"), el("div", { class: "span2" }, detected)),
       msg,
       el("div", { class: "row" }, el("button", { class: "btn primary", type: "button", onclick: save }, "Enregistrer"), el("button", { class: "btn", type: "button", onclick: close }, "Annuler"))
     );
@@ -2011,6 +2151,8 @@ export async function init() {
     const colBoxes = collections.map((c) => ({ c, ...check(`${c.name} (${c.docCount} doc.)`, Array.isArray(a.ragCollectionIds) && a.ragCollectionIds.includes(c.id)) }));
     const web = el("select", {}, el("option", { value: "inherit", text: "Comme les réglages généraux" }), el("option", { value: "on", text: "Activée" }), el("option", { value: "off", text: "Désactivée" }));
     web.value = a.webSearch ?? "inherit";
+    const strict = el("select", { "aria-label": "Répondre uniquement à partir des documents" }, el("option", { value: "inherit", text: "Comme le panneau Outils" }), el("option", { value: "on", text: "Oui : refus sans source, phrases non citées signalées" }), el("option", { value: "off", text: "Non" }));
+    strict.value = a.ragStrict === true ? "on" : a.ragStrict === false ? "off" : "inherit";
     const localOnly = check("Confidentiel — local uniquement : fournisseur, outils et embeddings sur cet ordinateur ou le réseau privé ; recherche web coupée", !!a.localOnly);
     const hasLocal = cfg.providers.some((p) => isLocalUrl(p.baseUrl));
     const localHint = el("p", { class: "hint" }, hasLocal ? "Choisissez de préférence un fournisseur local ci-dessus." : "⚠️ Aucun fournisseur local configuré (ex. Ollama : http://localhost:11434/v1) : l'envoi sera bloqué tant que vous n'en ajoutez pas un.");
@@ -2036,7 +2178,9 @@ export async function init() {
         webSearch: web.value,
         mcpServerIds: mcpAll.input.checked ? null : mcpBoxes.filter((b) => b.input.checked).map((b) => b.m.id),
         localOnly: localOnly.input.checked,
+        ragStrict: strict.value === "inherit" ? null : strict.value === "on", // feature 036
       };
+      if (item.ragStrict && Array.isArray(item.ragCollectionIds) && !item.ragCollectionIds.length) return msg.set("« Documents uniquement » : cochez au moins une collection (ou les collections des réglages généraux).", "error");
       if (item.localOnly && item.providerId && !isLocalUrl(cfg.providers.find((p) => p.id === item.providerId)?.baseUrl)) return msg.set("Assistant confidentiel : choisissez un fournisseur local, ou « fournisseur courant ».", "error");
       const list = (await store.loadConfig()).settings.assistants ?? [];
       await store.saveSettings({ assistants: isNew ? [...list, item] : list.map((x) => (x.id === a.id ? item : x)) });
@@ -2057,6 +2201,7 @@ export async function init() {
         field("Recherche web", web),
         el("div", { class: "span2" }, localOnly.row, localHint),
         el("fieldset", { class: "span2" }, el("legend", {}, "Collections documentaires"), colInherit.row, ...(collections.length ? colBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucune collection (onglet RAG).")])),
+        field("Répondre uniquement à partir des documents", strict, "Sans extrait pertinent dans les collections, la question n'est pas envoyée ; les phrases sans source [n] sont signalées.", "span2"),
         el("fieldset", { class: "span2" }, el("legend", {}, "Serveurs MCP"), mcpAll.row, ...(cfg.mcpServers.length ? mcpBoxes.map((b) => b.row) : [el("p", { class: "hint" }, "Aucun serveur MCP.")]))
       ),
       models,
@@ -2076,7 +2221,7 @@ export async function init() {
         { class: "card stat" },
         el("div", { class: "stat-label" }, label),
         el("div", { class: "stat-value" }, formatWh(v.wh)),
-        el("div", { class: "hint" }, `${formatG(v.g)} · ${v.n} réponse(s) · ${v.tokens.toLocaleString("fr-FR")} tokens`)
+        el("div", { class: "hint" }, `${formatG(v.g)} · ${v.n} réponse(s) · ${v.tokens.toLocaleString("fr-FR")} tokens${v.eur ? ` · ≈ ${formatEur(v.eur)}` : ""}`)
       );
     const max = Math.max(...s.days30.map((d) => d.wh), 1e-9);
     const chart = el(
@@ -2086,7 +2231,7 @@ export async function init() {
         el("div", { class: "bar", title: `${new Date(`${d.day}T12:00:00`).toLocaleDateString("fr-FR", { dateStyle: "medium" })} : ${formatWh(d.wh)}`, style: `height:${Math.max(d.wh ? 2 : 0, Math.round((d.wh / max) * 100))}%` })
       )
     );
-    const rows = s.byModel.map((m) => el("tr", {}, el("td", {}, m.key), el("td", { class: "num" }, String(m.n)), el("td", { class: "num" }, formatWh(m.wh)), el("td", { class: "num" }, formatG(m.g))));
+    const rows = s.byModel.map((m) => el("tr", {}, el("td", {}, m.key), el("td", { class: "num" }, String(m.n)), el("td", { class: "num" }, formatWh(m.wh)), el("td", { class: "num" }, formatG(m.g)), el("td", { class: "num" }, m.eur ? formatEur(m.eur) : "—")));
     // Budget mensuel et suggestion de modèle plus léger (feature 029)
     const cfg = await store.loadConfig();
     const budget = el("input", { type: "number", min: 0, step: 1, value: String(cfg.settings.energyBudgetWh ?? 0), "aria-label": "Budget mensuel en wattheures" });
@@ -2100,11 +2245,24 @@ export async function init() {
     const b = cfg.settings.energyBudgetWh;
     const ratio = b > 0 ? s.month.wh / b : 0;
     const gauge = b > 0 ? el("div", { class: `gauge${ratio >= 1 ? " over" : ratio >= 0.8 ? " near" : ""}`, role: "meter", "aria-valuemin": "0", "aria-valuemax": String(b), "aria-valuenow": String(Math.round(s.month.wh * 1000) / 1000), "aria-label": "Consommation du mois par rapport au budget" }, el("div", { class: "gauge-fill", style: `width:${Math.min(100, Math.round(ratio * 100))}%` })) : null;
+    // Budget mensuel en euros (feature 040)
+    const costBudget = el("input", { type: "text", inputmode: "decimal", value: cfg.settings.costBudgetEur ? String(cfg.settings.costBudgetEur).replace(".", ",") : "0", "aria-label": "Budget mensuel en euros" });
+    const costMsg = flashBox();
+    costBudget.addEventListener("change", async () => {
+      const v = Math.max(0, Math.round((Number(costBudget.value.replace(",", ".").replace(/\s/g, "")) || 0) * 100) / 100);
+      await store.saveSettings({ costBudgetEur: v });
+      costMsg.set(v ? `Budget enregistré : ${formatEur(v)} par mois.` : "Aucun budget en euros.", "ok");
+      rerender();
+    });
+    const cb = cfg.settings.costBudgetEur;
+    const cratio = cb > 0 ? (s.month.eur ?? 0) / cb : 0;
+    const costGauge = cb > 0 ? el("div", { class: `gauge${cratio >= 1 ? " over" : cratio >= 0.8 ? " near" : ""}`, role: "meter", "aria-valuemin": "0", "aria-valuemax": String(cb), "aria-valuenow": String(s.month.eur ?? 0), "aria-label": "Coût du mois par rapport au budget en euros" }, el("div", { class: "gauge-fill", style: `width:${Math.min(100, Math.round(cratio * 100))}%` })) : null;
+    const priced = cfg.providers.some((p) => cleanPrices(p.prices).length);
     const suggest = check("Suggérer un modèle plus léger après une question simple (vous gardez le choix)", cfg.settings.energySuggest !== false);
     suggest.input.addEventListener("change", () => store.saveSettings({ energySuggest: suggest.input.checked }));
 
     view.append(
-      el("h2", {}, "Bilan énergie et CO₂"),
+      el("h2", {}, "Bilan énergie, CO₂ et coût"),
       el("p", { class: "lead" }, "Cumul des estimations affichées sous les réponses, calculé et conservé sur cet appareil uniquement (400 jours au plus). Supprimer une conversation ne modifie pas ce bilan."),
       el("div", { class: "stats" }, stat("Aujourd'hui", s.today), stat("7 derniers jours", s.week), stat("Ce mois-ci", s.month), stat("Total", s.total)),
       s.total.n
@@ -2116,11 +2274,17 @@ export async function init() {
       b > 0 ? el("p", { class: "hint" }, `Ce mois-ci : ${formatWh(s.month.wh)} sur ${formatWh(b)} (${Math.round(ratio * 100)} %).`) : null,
       budgetMsg,
       suggest.row,
+      el("h3", {}, "Coût en euros"),
+      priced ? null : el("p", { class: "hint" }, "Aucun tarif saisi : ajoutez les tarifs de vos modèles dans l'onglet Fournisseurs IA (€ par million de tokens) pour suivre le coût."),
+      field("Budget (€ par mois, 0 = aucun)", costBudget, "Une notice s'affiche à 80 % puis à 100 % du budget, une seule fois par mois. Rien n'est jamais bloqué. Calcul local d'après vos tarifs."),
+      costGauge,
+      cb > 0 ? el("p", { class: "hint" }, `Ce mois-ci : ${formatEur(s.month.eur ?? 0)} sur ${formatEur(cb)} (${Math.round(cratio * 100)} %).`) : null,
+      costMsg,
       el("h3", {}, "30 derniers jours"),
       chart,
       el("h3", {}, "Par fournisseur et modèle"),
       rows.length
-        ? el("table", { class: "docs" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Fournisseur · modèle"), el("th", { scope: "col" }, "Réponses"), el("th", { scope: "col" }, "Énergie"), el("th", { scope: "col" }, "CO₂e"))), el("tbody", {}, ...rows))
+        ? el("table", { class: "docs" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Fournisseur · modèle"), el("th", { scope: "col" }, "Réponses"), el("th", { scope: "col" }, "Énergie"), el("th", { scope: "col" }, "CO₂e"), el("th", { scope: "col" }, "Coût"))), el("tbody", {}, ...rows))
         : el("p", { class: "muted" }, "—"),
       el("p", { class: "hint" }, "Ordres de grandeur (valeurs centrales des fourchettes, à un facteur 2 ou 3 près) : centre de données seulement, hors appareil, réseau, entraînement et fabrication du matériel."),
       el(
