@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.9.0...v1.10.0) (2026-12-26)
+
+
+### Features
+
+* stratégie d'organisation, documents uniquement, journal des envois, prompts à variables, tableaux vers tableur, coût en euros ([035adb1](https://github.com/mogador26/ai_chat_sidebar/commit/035adb1419aec66f4a2898ad277e71f34409ea1d))
+
 ## [1.9.0](https://github.com/mogador26/ai_chat_sidebar/compare/v1.8.0...v1.9.0) (2026-12-12)
 
 
